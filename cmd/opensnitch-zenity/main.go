@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/vmartinv/opensnitch-zenity/internal/config"
 	"github.com/vmartinv/opensnitch-zenity/internal/log"
+	"github.com/vmartinv/opensnitch-zenity/internal/notify"
 	"github.com/vmartinv/opensnitch-zenity/internal/prompt"
 	"github.com/vmartinv/opensnitch-zenity/internal/server"
 	"github.com/vmartinv/opensnitch-zenity/internal/session"
@@ -54,22 +54,18 @@ func main() {
 	}
 	log.SetLevel(cfg.LogLevel)
 
-	var notify func(string, string)
+	var onDefault func(string, string)
 	if cfg.NotifyOnDefault {
-		notify = func(summary, body string) {
-			cmd := exec.Command("notify-send", "--app-name=OpenSnitch", summary, body)
-			if cmd.Start() == nil {
-				go cmd.Wait()
-			}
-		}
+		onDefault = notify.Show
 	}
 
 	srv := server.New(
 		&prompt.Zenity{Path: cfg.ZenityPath, Timeout: cfg.PromptTimeout},
 		&session.Checker{LockedCommand: cfg.LockedCheckCommand},
 		cfg.DefaultAction,
-		notify,
+		onDefault,
 	)
+	srv.OnPause = notify.Paused
 
 	lis, err := listen(strings.TrimPrefix(cfg.Socket, "unix://"))
 	if err != nil {

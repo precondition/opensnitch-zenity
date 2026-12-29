@@ -7,7 +7,7 @@
 
 <p align="center">
   <img src="docs/prompt.png" alt="Connection prompt: Deny once, Allow once, More…" width="32%">
-  <img src="docs/more.png" alt="Full details after More…: Allow always, Deny always, Copy details, Back" width="32%">
+  <img src="docs/more.png" alt="Full details after More…: Allow always, Deny always, Pause…, Copy details, Back" width="32%">
   <img src="docs/scope.png" alt="Scope prompt after Allow always: this exact command to this host or any host, this program to this host or any host, any program to this host, Back" width="32%">
 </p>
 
@@ -52,6 +52,7 @@ The second dialog:
 |---|---|
 | **Allow always** / **Deny always** | A third dialog asks what the rule covers (see below). The daemon saves the rule to `/etc/opensnitchd/rules/`. |
 | **Copy details** | Copies the connection details as plain text (with `wl-copy`, or `xclip` on X11) and shows this dialog again. Ctrl+C does not work in zenity's dialog text; right-click → Copy does, but may add invisible line-break characters to long arguments. |
+| **Pause…** | Lets everything through for a while, see [Pausing](#pausing). |
 | **Back** (also Enter, Esc, closing the window) | Returns to the first dialog. |
 
 Rule scopes offered after "always", most specific first:
@@ -72,12 +73,24 @@ Every button has an Alt shortcut; hold Alt to see the underlined letters.
 | Dialog | Shortcuts |
 |---|---|
 | First | Alt+A allow once, Alt+D deny once, Alt+M more |
-| Second | Alt+A allow always, Alt+D deny always, Alt+C copy details, Alt+B back |
+| Second | Alt+A allow always, Alt+D deny always, Alt+C copy details, Alt+P pause, Alt+B back |
+| Pause | Alt+5 or Alt+3 for 5 or 30 minutes, Alt+H one hour, Alt+B back |
 | Scope | Alt+E exact command to this host, Alt+C exact command to any host, Alt+T program (or program in pasta) to this host, Alt+A the same to any host, Alt+P any program to this host, Alt+B back |
 
 In the first dialog, Enter and Space pick *Allow once* and Esc picks *Deny
 once*. In the others, all three go *Back*. If the first dialog does not take focus, focus it with a
 window manager shortcut first (on niri, `focus-floating`).
+
+### Pausing
+
+*Pause…* works as if OpenSnitch was not running for 5 minutes, 30 minutes or an
+hour: nothing is asked, and everything is let through, including what your
+`deny` rules block. The daemon ends the pause itself, even if opensnitch-zenity
+has stopped by then.
+
+A notification stays on screen meanwhile, with a *Resume now* button (needs
+`notify-send`). `systemctl --user restart opensnitch-zenity` also ends a pause.
+Connections opened during a pause stay open afterwards.
 
 ### Choices left out
 
@@ -219,13 +232,14 @@ Logs go to stderr: `journalctl --user -u opensnitch-zenity -f`.
   `/run/user/$UID` in both configs if that matters on your machine.
 - **Window rules.** zenity dialogs are normal windows. On Hyprland they float
   and center by default; otherwise match the window titles `OpenSnitch`
-  (first dialog), `OpenSnitch details` and `OpenSnitch rule`. On niri, this puts
+  (first dialog), `OpenSnitch details`, `OpenSnitch rule` and
+  `OpenSnitch pause`. On niri, this puts
   them in a corner like a notification, and the first one does not take keyboard
   focus from what you are typing in:
 
   ```kdl
   window-rule {
-      match title="^OpenSnitch( details| rule)?$"
+      match title="^OpenSnitch( details| rule| pause)?$"
       open-floating true
       default-floating-position x=16 y=16 relative-to="top-right"
   }

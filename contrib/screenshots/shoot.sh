@@ -42,9 +42,9 @@ shot "$repo/docs/prompt.png" --title="OpenSnitch" --width=360 --text='<b>/usr/bi
 <small>curl https://example.com</small>' \
     --ok-label="_Allow once" --cancel-label="_Deny once" --extra-button="_More…"
 
-shot "$repo/docs/more.png" --title="OpenSnitch details" --default-cancel --width=520 --text="$text" \
+shot "$repo/docs/more.png" --title="OpenSnitch details" --default-cancel --width=680 --text="$text" \
     --ok-label="_Copy details" --cancel-label="_Back" \
-    --extra-button="_Deny always" --extra-button="_Allow always"
+    --extra-button="_Pause…" --extra-button="_Deny always" --extra-button="_Allow always"
 
 shot "$repo/docs/scope.png" --title="OpenSnitch rule" --default-cancel --width=520 --text="<b>Allow always</b> for which connections?
 

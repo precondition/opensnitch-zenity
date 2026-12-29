@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,8 +43,23 @@ type Server struct {
 
 	turn chan struct{} // one dialog at a time
 
+	// OnPause, if set, is told when a pause starts. resume ends it early;
+	// ended is called when it is over, either way.
+	OnPause func(until time.Time, resume func()) (ended func())
+
+	// reconnect makes the daemon subscribe again, after these notifications.
+	reconnect chan []*pb.Notification
+
 	mu     sync.Mutex
 	recent map[string]cached
+	paused *pause
+	stale  []*pb.Rule // pause rules the daemon has but should not
+}
+
+type pause struct {
+	until time.Time
+	timer *time.Timer
+	ended func()
 }
 
 type cached struct {
@@ -61,6 +77,7 @@ func New(p prompt.Prompter, gate Gate, defaultAction string, notify func(summary
 		now:           time.Now,
 		turn:          make(chan struct{}, 1),
 		recent:        map[string]cached{},
+		reconnect:     make(chan []*pb.Notification, 1),
 	}
 }
 
@@ -71,7 +88,20 @@ func (s *Server) Ping(_ context.Context, req *pb.PingRequest) (*pb.PingReply, er
 func (s *Server) Subscribe(_ context.Context, cfg *pb.ClientConfig) (*pb.ClientConfig, error) {
 	log.Info("Daemon %s %s subscribed", cfg.Name, cfg.Version)
 	reply := proto.Clone(cfg).(*pb.ClientConfig)
-	config, err := withDefaultAction(cfg.Config, s.defaultAction)
+	action := s.defaultAction
+	s.mu.Lock()
+	s.stale = nil
+	if s.paused != nil {
+		action = rules.ActionAllow
+	} else {
+		for _, r := range cfg.Rules {
+			if strings.HasPrefix(r.Name, rules.PauseName) {
+				s.stale = append(s.stale, r)
+			}
+		}
+	}
+	s.mu.Unlock()
+	config, err := withDefaultAction(cfg.Config, action)
 	if err != nil {
 		// The daemon cannot parse it either, and then denies while connected.
 		log.Warn("Daemon config: %s", err)
@@ -107,15 +137,130 @@ func withDefaultAction(config, action string) (string, error) {
 // Notifications must stay open: the daemon treats a closed stream as the UI
 // going away and reconnects.
 func (s *Server) Notifications(stream grpc.BidiStreamingServer[pb.NotificationReply, pb.Notification]) error {
+	replies := make(chan uint64, 8)
 	go func() {
 		for {
-			if _, err := stream.Recv(); err != nil {
+			r, err := stream.Recv()
+			if err != nil {
 				return
+			}
+			if r.Code == pb.NotificationReplyCode_ERROR {
+				log.Warn("Daemon: %s", r.Data)
+			}
+			select {
+			case replies <- r.Id:
+			default:
 			}
 		}
 	}()
-	<-stream.Context().Done()
+	// send waits for the daemon to act, so that closing the stream right
+	// after does not lose the notification.
+	send := func(n *pb.Notification) error {
+		n.Id = uint64(time.Now().UnixNano())
+		if err := stream.Send(n); err != nil {
+			return err
+		}
+		timeout := time.After(2 * time.Second)
+		for {
+			select {
+			case id := <-replies:
+				if id == n.Id {
+					return nil
+				}
+			case <-timeout:
+				log.Warn("Daemon did not confirm %s", n.Type)
+				return nil
+			case <-stream.Context().Done():
+				return stream.Context().Err()
+			}
+		}
+	}
+
+	s.mu.Lock()
+	stale := s.stale
+	s.stale = nil
+	s.mu.Unlock()
+	if len(stale) > 0 {
+		log.Info("Ending the pause left by an earlier run")
+		if err := send(&pb.Notification{Type: pb.Action_DELETE_RULE, Rules: stale}); err != nil {
+			return err
+		}
+	}
+	select {
+	case first := <-s.reconnect:
+		for _, n := range first {
+			if err := send(n); err != nil {
+				return err
+			}
+		}
+	case <-stream.Context().Done():
+	}
 	return nil
+}
+
+// resubscribe closes the notifications stream, which makes the daemon connect
+// again and pick up the default action for the new state. There is no other
+// way to change that action without saving it to the daemon's config.
+func (s *Server) resubscribe(first ...*pb.Notification) {
+	select {
+	case <-s.reconnect: // superseded
+	default:
+	}
+	select {
+	case s.reconnect <- first:
+	default:
+	}
+}
+
+// startPause makes the daemon let everything through for d, as if it was not
+// running. The daemon itself drops the returned rule in time, so a pause ends
+// even if this program is gone.
+func (s *Server) startPause(d time.Duration) *pb.Rule {
+	p := &pause{until: s.now().Add(d)}
+	if s.OnPause != nil {
+		p.ended = s.OnPause(p.until, func() { s.endPause(p, true) })
+	}
+	s.mu.Lock()
+	s.paused = p
+	p.timer = time.AfterFunc(d, func() { s.endPause(p, false) })
+	s.mu.Unlock()
+	log.Info("Paused for %s: everything is let through", d)
+	// The daemon must get the rule before its connection is closed.
+	time.AfterFunc(replyMargin, func() { s.resubscribe() })
+	return rules.Pause(d, s.now())
+}
+
+const replyMargin = 500 * time.Millisecond
+
+func (s *Server) endPause(p *pause, early bool) {
+	s.mu.Lock()
+	if s.paused != p {
+		s.mu.Unlock()
+		return
+	}
+	s.paused = nil
+	p.timer.Stop()
+	s.mu.Unlock()
+	log.Info("Pause over")
+	if early {
+		s.resubscribe(&pb.Notification{Type: pb.Action_DELETE_RULE, Rules: []*pb.Rule{rules.Pause(0, s.now())}})
+	} else {
+		s.resubscribe()
+	}
+	if p.ended != nil {
+		p.ended()
+	}
+}
+
+// pauseRule returns the rule for the rest of the current pause, or nil. The
+// daemon only asks during a pause if it was restarted and lost the rule.
+func (s *Server) pauseRule() *pb.Rule {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.paused == nil {
+		return nil
+	}
+	return rules.Pause(s.paused.until.Sub(s.now()), s.now())
 }
 
 func (s *Server) PostAlert(_ context.Context, a *pb.Alert) (*pb.MsgResponse, error) {
@@ -126,6 +271,9 @@ func (s *Server) PostAlert(_ context.Context, a *pb.Alert) (*pb.MsgResponse, err
 }
 
 func (s *Server) AskRule(ctx context.Context, conn *pb.Connection) (*pb.Rule, error) {
+	if r := s.pauseRule(); r != nil {
+		return r, nil
+	}
 	key := dedupKey(conn)
 	deniedKey := fmt.Sprintf("%s\x00%s\x00%d", key, conn.SrcIp, conn.SrcPort)
 	recentRule := func() *pb.Rule {
@@ -148,6 +296,9 @@ func (s *Server) AskRule(ctx context.Context, conn *pb.Connection) (*pb.Rule, er
 	case <-ctx.Done():
 		return s.fallback(conn, "daemon gave up waiting"), nil
 	}
+	if r := s.pauseRule(); r != nil {
+		return r, nil
+	}
 	if r := recentRule(); r != nil {
 		return r, nil
 	}
@@ -155,6 +306,13 @@ func (s *Server) AskRule(ctx context.Context, conn *pb.Connection) (*pb.Rule, er
 	choice, err := s.prompter.Prompt(ctx, conn)
 	if err != nil {
 		return s.fallback(conn, err.Error()), nil
+	}
+	if choice.Scope == rules.ScopeEverything {
+		d, err := time.ParseDuration(choice.Duration)
+		if err != nil || choice.Action != rules.ActionAllow {
+			return s.fallback(conn, "invalid pause"), nil
+		}
+		return s.startPause(d), nil
 	}
 	rule, err := rules.Build(choice.Action, choice.Duration, choice.Scope, conn, s.now())
 	if err != nil {

@@ -8,7 +8,7 @@ url="https://github.com/vmartinv/opensnitch-zenity"
 license=('GPL-3.0-or-later')
 depends=('opensnitch' 'zenity')
 makedepends=('go')
-optdepends=('libnotify: notify_on_default desktop notifications'
+optdepends=('libnotify: pause and notify_on_default notifications'
             'wl-clipboard: Copy details button on Wayland'
             'xclip: Copy details button on X11')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")

@@ -47,6 +47,7 @@ const (
 	ScopeCommandHost Scope = "command+host"
 	ScopeWrapped     Scope = "wrapped" // the program a sandbox helper runs
 	ScopeWrappedHost Scope = "wrapped+host"
+	ScopeEverything  Scope = "everything" // a pause; see Pause
 )
 
 func ValidAction(a string) bool {
@@ -133,6 +134,20 @@ func Build(action, duration string, scope Scope, conn *pb.Connection, now time.T
 		Duration: duration,
 		Operator: op,
 	}, nil
+}
+
+// PauseName starts the names of Pause rules. The daemon checks rules in name
+// order, so it comes before every other rule.
+const PauseName = "000-opensnitch-zenity-pause"
+
+// Pause returns a rule that lets everything through, also what other rules
+// deny, until the daemon drops it after d. The daemon does not save it.
+func Pause(d time.Duration, now time.Time) *pb.Rule {
+	return &pb.Rule{
+		Created: now.Unix(), Name: PauseName, Enabled: true, Precedence: true,
+		Action: ActionAllow, Duration: max(d.Round(time.Second), time.Second).String(),
+		Operator: &pb.Operator{Type: typeSimple, Operand: "true"},
+	}
 }
 
 // Fallback is the one-shot rule returned when nobody answered the prompt.

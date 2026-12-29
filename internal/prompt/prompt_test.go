@@ -91,10 +91,8 @@ func TestLongCommands(t *testing.T) {
 		if !strings.Contains(PlainText(c), "Command: "+c.ProcessArgs[0]+"\n") {
 			t.Errorf("%d runes: Copy details lacks the exact command", tt.runes)
 		}
-		for _, d := range []dialog{moreArgs(c, "", time.Second), scopeArgs(c, "allow", scopeOptions(c, "allow"), time.Second)} {
-			if !slices.Contains(d.args, tt.width) {
-				t.Errorf("%d runes: args lack %s", tt.runes, tt.width)
-			}
+		if d := scopeArgs(c, "allow", scopeOptions(c, "allow"), time.Second); !slices.Contains(d.args, tt.width) {
+			t.Errorf("%d runes: args lack %s", tt.runes, tt.width)
 		}
 	}
 }
@@ -242,7 +240,7 @@ func shortcuts(d dialog) (keys []string) {
 func TestEveryButtonHasItsOwnShortcut(t *testing.T) {
 	c := conn()
 	c.ProcessPath, c.DstHost = "/usr/bin/my_prog", "_dns.a_b.example"
-	for _, d := range []dialog{decisionArgs(c, time.Second), moreArgs(c, "", time.Second), scopeArgs(c, "allow", scopeOptions(c, "allow"), time.Second)} {
+	for _, d := range []dialog{decisionArgs(c, time.Second), pauseArgs(time.Second), moreArgs(c, "", time.Second), scopeArgs(c, "allow", scopeOptions(c, "allow"), time.Second)} {
 		seen := map[string]bool{}
 		for _, k := range shortcuts(d) {
 			if k == "" || seen[k] {
@@ -312,6 +310,9 @@ func TestPrompt(t *testing.T) {
 		{"always, back, deny once", []string{press(btnMore), press(btnDenyAlways), pressCancel, pressCancel, pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 5},
 		{"always, back, always again", []string{press(btnMore), press(btnDenyAlways), pressCancel, press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgramHost))},
 			Choice{"allow", "always", rules.ScopeProgramHost}, 5},
+		{"pause", []string{press(btnMore), press(btnPause), press("1 _hour")}, Choice{"allow", "1h", rules.ScopeEverything}, 3},
+		{"pause 5 minutes (OK button)", []string{press(btnMore), press(btnPause), pressOK}, Choice{"allow", "5m", rules.ScopeEverything}, 3},
+		{"pause, back, back, deny once", []string{press(btnMore), press(btnPause), pressCancel, pressCancel, pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 5},
 		{"always then scope timeout", []string{press(btnMore), press(btnAllowAlways), timeout}, Choice{"allow", "once", rules.ScopeProgram}, 3},
 	}
 	for _, tt := range tests {

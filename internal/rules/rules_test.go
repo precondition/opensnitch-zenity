@@ -199,6 +199,23 @@ func TestSlug(t *testing.T) {
 	}
 }
 
+func TestPause(t *testing.T) {
+	r := Pause(5*time.Minute, now)
+	if r.Action != "allow" || !r.Precedence || !r.Enabled || r.Operator.Operand != "true" || r.Name != Slug(r.Name) {
+		t.Errorf("rule = %v", r)
+	}
+	if d, err := time.ParseDuration(r.Duration); err != nil || d != 5*time.Minute {
+		t.Errorf("the daemon would not drop it in time: %q", r.Duration)
+	}
+	// Name order decides which rule the daemon sees first.
+	if r.Name >= Slug("allow") {
+		t.Errorf("%q does not come first", r.Name)
+	}
+	if Pause(-time.Second, now).Duration != "1s" {
+		t.Error("a pause must always end")
+	}
+}
+
 func TestFallback(t *testing.T) {
 	r := Fallback("deny", curl(), now)
 	if r.Duration != "once" || r.Action != "deny" || !r.Enabled || r.Operator.Operand != "process.path" {

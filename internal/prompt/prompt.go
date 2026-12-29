@@ -55,6 +55,7 @@ const (
 	btnMore        = "_More…"
 	btnBack        = "_Back"
 	btnCopy        = "_Copy details"
+	btnPause       = "_Pause…"
 )
 
 // Window rules tell the dialogs apart by title: the first one pops up
@@ -63,6 +64,7 @@ const (
 	titleDecision = "OpenSnitch"
 	titleMore     = "OpenSnitch details"
 	titleScope    = "OpenSnitch rule"
+	titlePause    = "OpenSnitch pause"
 )
 
 func (z *Zenity) Prompt(ctx context.Context, conn *pb.Connection) (Choice, error) {
@@ -123,6 +125,12 @@ func (z *Zenity) more(ctx context.Context, conn *pb.Connection, c Choice, deadli
 		case btnCopy:
 			note = z.copyDetails(ctx, conn)
 			continue
+		case btnPause:
+			c, back, err := z.pause(ctx, deadline)
+			if back {
+				continue
+			}
+			return c, false, err
 		case btnBack:
 			return Choice{}, true, nil
 		default:
@@ -137,6 +145,40 @@ func (z *Zenity) more(ctx context.Context, conn *pb.Connection, c Choice, deadli
 			return always, false, err
 		}
 	}
+}
+
+// Pause lengths, in the order they are shown.
+var pauses = []struct{ label, duration string }{
+	{"_5 minutes", "5m"},
+	{"_30 minutes", "30m"},
+	{"1 _hour", "1h"},
+}
+
+// pause asks how long to let everything through. back is true when the user
+// pressed Back.
+func (z *Zenity) pause(ctx context.Context, deadline time.Time) (_ Choice, back bool, err error) {
+	if time.Until(deadline) <= 0 {
+		return Choice{}, false, ErrTimeout
+	}
+	pressed, err := z.run(ctx, pauseArgs(time.Until(deadline)))
+	if err != nil {
+		return Choice{}, false, err
+	}
+	if pressed == btnBack {
+		return Choice{}, true, nil
+	}
+	for _, p := range pauses {
+		if p.label == pressed {
+			return Choice{Action: rules.ActionAllow, Duration: p.duration, Scope: rules.ScopeEverything}, false, nil
+		}
+	}
+	return Choice{}, false, fmt.Errorf("unexpected zenity answer %q", pressed)
+}
+
+func pauseArgs(timeout time.Duration) dialog {
+	const text = "<b>Pause OpenSnitch</b> for how long?\n\n" +
+		"Until then, everything is let through without asking, including what your rules deny."
+	return defaultCancel(newDialog(titlePause, text, decisionWidth+100, timeout, pauses[0].label, btnBack, pauses[1].label, pauses[2].label))
 }
 
 // scope asks what an "always" rule covers. Running out of time still applies
@@ -266,7 +308,7 @@ func moreArgs(conn *pb.Connection, note string, timeout time.Duration) dialog {
 	if note != "" {
 		text += "\n\n" + note
 	}
-	return defaultCancel(newDialog(titleMore, text, detailsWidth(conn), timeout, btnCopy, btnBack, btnDenyAlways, btnAllowAlways))
+	return defaultCancel(newDialog(titleMore, text, max(detailsWidth(conn), moreWidth), timeout, btnCopy, btnBack, btnPause, btnDenyAlways, btnAllowAlways))
 }
 
 type scopeOption struct {
@@ -323,7 +365,9 @@ func scopeArgs(conn *pb.Connection, action string, opts []scopeOption, timeout t
 }
 
 const (
-	decisionWidth = 360 // zenity adds about 120
+	// Wide enough for the buttons to share a row; zenity adds about 120.
+	decisionWidth = 360
+	moreWidth     = 680
 	// The decision dialog shows at most two lines of the command.
 	shortCommand = 80
 	// Beyond longCommand runes the other dialogs are widened; beyond maxCommand
