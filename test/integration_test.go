@@ -213,6 +213,26 @@ func TestAskRuleDedupAndSerialization(t *testing.T) {
 	}
 }
 
+func TestAskRuleDoesNotReuseAnswerForAnotherScript(t *testing.T) {
+	p := &fakePrompter{choice: prompt.Choice{Action: "allow", Duration: "always", Scope: rules.ScopeCommandHost}}
+	c := start(t, p, gate{})
+	for _, script := range []string{"/a.py", "/b.py"} {
+		conn := curl()
+		conn.ProcessPath, conn.ProcessArgs = "/usr/bin/python3.14", []string{"python3", script}
+		r, err := c.AskRule(context.Background(), conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		validForDaemon(t, r)
+		if got := r.Operator.List[1].Data; got != "python3 "+script {
+			t.Errorf("rule for %s covers %q", script, got)
+		}
+	}
+	if got := p.calls.Load(); got != 2 {
+		t.Errorf("prompted %d times, want 2", got)
+	}
+}
+
 func TestAskRuleDaemonGivesUp(t *testing.T) {
 	p := &fakePrompter{err: prompt.ErrTimeout, delay: 300 * time.Millisecond}
 	c := start(t, p, gate{})

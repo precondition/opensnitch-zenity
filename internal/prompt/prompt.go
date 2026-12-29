@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/vmartinv/opensnitch-zenity/internal/program"
 	"github.com/vmartinv/opensnitch-zenity/internal/rules"
 	pb "github.com/vmartinv/opensnitch-zenity/proto"
 )
@@ -30,11 +31,12 @@ type Prompter interface {
 	Prompt(ctx context.Context, conn *pb.Connection) (Choice, error)
 }
 
-// Zenity asks with up to two button dialogs: the decision, then, for
-// "always" answers, what the rule should cover.
+// Zenity asks with button dialogs: a small one to allow or deny once, then,
+// behind "More…", one with the full details and the "always" answers, and one
+// asking what an "always" rule should cover.
 type Zenity struct {
 	Path    string
-	Timeout time.Duration // for both dialogs together
+	Timeout time.Duration // for all dialogs together
 	// Copy puts text on the clipboard; nil means wl-copy or xclip.
 	Copy func(ctx context.Context, text string) error
 }
@@ -43,67 +45,108 @@ type Zenity struct {
 // leaving time to kill zenity and send the answer.
 const deadlineMargin = 3 * time.Second
 
+// The letter after an underscore is the button's Alt shortcut; zenity prints
+// labels with the underscore. Letters must be unique within a dialog.
 const (
-	btnAllowOnce   = "Allow once"
-	btnDenyOnce    = "Deny once"
-	btnAllowAlways = "Allow always"
-	btnDenyAlways  = "Deny always"
-	btnBack        = "Back"
-	btnCopy        = "Copy details"
+	btnAllowOnce   = "_Allow once"
+	btnDenyOnce    = "_Deny once"
+	btnAllowAlways = "_Allow always"
+	btnDenyAlways  = "_Deny always"
+	btnMore        = "_More…"
+	btnBack        = "_Back"
+	btnCopy        = "_Copy details"
+)
+
+// Window rules tell the dialogs apart by title: the first one pops up
+// uninvited and should not take focus, the others follow a button press.
+const (
+	titleDecision = "OpenSnitch"
+	titleMore     = "OpenSnitch details"
+	titleScope    = "OpenSnitch rule"
 )
 
 func (z *Zenity) Prompt(ctx context.Context, conn *pb.Connection) (Choice, error) {
-	// One budget for both dialogs, so time left after the decision goes to
-	// the scope dialog instead of being cut short.
+	// One budget for all dialogs, so time left after one goes to the next
+	// instead of being cut short.
 	deadline := time.Now().Add(z.Timeout)
 	if d, ok := ctx.Deadline(); ok && d.Add(-deadlineMargin).Before(deadline) {
 		deadline = d.Add(-deadlineMargin)
 	}
+	once := Choice{Duration: rules.DurationOnce, Scope: rules.ScopeProgram}
+	if conn.ProcessPath == "" {
+		once.Scope = rules.ScopeHost
+	}
 	for {
-		c, again, err := z.ask(ctx, conn, deadline)
-		if !again {
-			return c, err
+		if time.Until(deadline) <= 0 {
+			return Choice{}, ErrTimeout
+		}
+		pressed, err := z.run(ctx, decisionArgs(conn, time.Until(deadline)))
+		if err != nil {
+			return Choice{}, err
+		}
+		switch pressed {
+		case btnAllowOnce:
+			once.Action = rules.ActionAllow
+			return once, nil
+		case btnDenyOnce:
+			once.Action = rules.ActionDeny
+			return once, nil
+		case btnMore:
+			c, back, err := z.more(ctx, conn, once, deadline)
+			if !back {
+				return c, err
+			}
+		default:
+			return Choice{}, fmt.Errorf("unexpected zenity answer %q", pressed)
 		}
 	}
 }
 
-// ask shows the decision dialog and, for "always", the scope dialog.
-// again is true when the user pressed Back in the scope dialog.
-func (z *Zenity) ask(ctx context.Context, conn *pb.Connection, deadline time.Time) (c Choice, again bool, err error) {
-	if time.Until(deadline) <= 0 {
-		return Choice{}, false, ErrTimeout
+// more shows the full details and the "always" answers until one is chosen.
+// back is true when the user returns to the decision dialog.
+func (z *Zenity) more(ctx context.Context, conn *pb.Connection, c Choice, deadline time.Time) (_ Choice, back bool, err error) {
+	note := ""
+	for {
+		if time.Until(deadline) <= 0 {
+			return Choice{}, false, ErrTimeout
+		}
+		pressed, err := z.run(ctx, moreArgs(conn, note, time.Until(deadline)))
+		if err != nil {
+			return Choice{}, false, err
+		}
+		note = ""
+		switch pressed {
+		case btnAllowAlways:
+			c.Action = rules.ActionAllow
+		case btnDenyAlways:
+			c.Action = rules.ActionDeny
+		case btnCopy:
+			note = z.copyDetails(ctx, conn)
+			continue
+		case btnBack:
+			return Choice{}, true, nil
+		default:
+			return Choice{}, false, fmt.Errorf("unexpected zenity answer %q", pressed)
+		}
+		if conn.ProcessPath == "" {
+			c.Duration = rules.DurationAlways
+			return c, false, nil
+		}
+		always, back, err := z.scope(ctx, conn, c, deadline)
+		if !back {
+			return always, false, err
+		}
 	}
-	pressed, err := z.decide(ctx, conn, deadline)
-	if err != nil {
-		return Choice{}, false, err
-	}
-	c = Choice{Duration: rules.DurationOnce, Scope: rules.ScopeProgram}
-	if conn.ProcessPath == "" {
-		c.Scope = rules.ScopeHost
-	}
-	switch pressed {
-	case btnAllowOnce:
-		c.Action = rules.ActionAllow
-	case btnDenyOnce:
-		c.Action = rules.ActionDeny
-	case btnAllowAlways:
-		c.Action, c.Duration = rules.ActionAllow, rules.DurationAlways
-	case btnDenyAlways:
-		c.Action, c.Duration = rules.ActionDeny, rules.DurationAlways
-	default:
-		return Choice{}, false, fmt.Errorf("unexpected zenity answer %q", pressed)
-	}
-	if c.Duration == rules.DurationOnce || conn.ProcessPath == "" {
-		return c, false, nil
-	}
+}
 
-	// Running out of time here still applies the chosen action, once.
-	c.Duration = rules.DurationOnce
+// scope asks what an "always" rule covers. Running out of time still applies
+// the chosen action, once. back is true when the user pressed Back.
+func (z *Zenity) scope(ctx context.Context, conn *pb.Connection, c Choice, deadline time.Time) (_ Choice, back bool, err error) {
 	if time.Until(deadline) <= 0 {
 		return c, false, nil
 	}
-	opts := scopeOptions(conn)
-	pressed, err = z.run(ctx, scopeArgs(conn, c.Action, opts, time.Until(deadline)))
+	opts := scopeOptions(conn, c.Action)
+	pressed, err := z.run(ctx, scopeArgs(conn, c.Action, opts, time.Until(deadline)))
 	if errors.Is(err, ErrTimeout) {
 		return c, false, nil
 	}
@@ -122,27 +165,16 @@ func (z *Zenity) ask(ctx context.Context, conn *pb.Connection, deadline time.Tim
 	return Choice{}, false, fmt.Errorf("unexpected zenity answer %q", pressed)
 }
 
-// decide shows the decision dialog until a button other than Copy details
-// is pressed, reporting the copy result in the re-shown dialog.
-func (z *Zenity) decide(ctx context.Context, conn *pb.Connection, deadline time.Time) (string, error) {
-	note := ""
-	for {
-		pressed, err := z.run(ctx, decisionArgs(conn, note, time.Until(deadline)))
-		if err != nil || pressed != btnCopy {
-			return pressed, err
-		}
-		copyText := z.Copy
-		if copyText == nil {
-			copyText = copyToClipboard
-		}
-		note = "<i>Copied to clipboard.</i>"
-		if err := copyText(ctx, PlainText(conn)); err != nil {
-			note = "<i>Copy failed: " + html.EscapeString(err.Error()) + "</i>"
-		}
-		if time.Until(deadline) <= 0 {
-			return "", ErrTimeout
-		}
+// copyDetails returns a note about the result for the re-shown dialog.
+func (z *Zenity) copyDetails(ctx context.Context, conn *pb.Connection) string {
+	copyText := z.Copy
+	if copyText == nil {
+		copyText = copyToClipboard
 	}
+	if err := copyText(ctx, PlainText(conn)); err != nil {
+		return "<i>Copy failed: " + html.EscapeString(err.Error()) + "</i>"
+	}
+	return "<i>Copied to clipboard.</i>"
 }
 
 // copyToClipboard uses wl-copy on Wayland, else xclip. Both fork to keep
@@ -195,13 +227,13 @@ type dialog struct {
 	timeout    time.Duration
 }
 
-func newDialog(text string, timeout time.Duration, ok, cancel string, extra ...string) dialog {
+func newDialog(title, text string, width int, timeout time.Duration, ok, cancel string, extra ...string) dialog {
 	// zenity takes whole seconds and treats 0 as no timeout.
 	timeout = max(timeout.Round(time.Second), time.Second)
 	args := []string{
 		"--question",
-		"--title=OpenSnitch",
-		"--width=520",
+		"--title=" + title,
+		"--width=" + strconv.Itoa(width),
 		"--icon=network-wired",
 		"--timeout=" + strconv.Itoa(int(timeout.Seconds())),
 		"--text=" + text,
@@ -214,15 +246,27 @@ func newDialog(text string, timeout time.Duration, ok, cancel string, extra ...s
 	return dialog{args: args, ok: ok, cancel: cancel, timeout: timeout}
 }
 
-// Closing the window must be the safe answer, so Cancel is "Deny once".
-// Copy details is the last extra: rightmost in a row, topmost when stacked,
-// either way at the edge away from the answers.
-func decisionArgs(conn *pb.Connection, note string, timeout time.Duration) dialog {
+// defaultCancel makes Enter and Space press Cancel instead of OK.
+func defaultCancel(d dialog) dialog {
+	d.args = append(d.args, "--default-cancel")
+	return d
+}
+
+// Closing the window must be the safe answer, so Cancel is "Deny once". Enter
+// and Space pick OK, "Allow once", for quick answers from the keyboard.
+// Three short buttons fit in one row, which keeps this about as small as a
+// notification; zenity stacks buttons that do not fit.
+func decisionArgs(conn *pb.Connection, timeout time.Duration) dialog {
+	return newDialog(titleDecision, shortText(conn), decisionWidth, timeout, btnAllowOnce, btnDenyOnce, btnMore)
+}
+
+// Enter and closing the window go Back; no "always" answer is a default.
+func moreArgs(conn *pb.Connection, note string, timeout time.Duration) dialog {
 	text := Text(conn)
 	if note != "" {
 		text += "\n\n" + note
 	}
-	return newDialog(text, timeout, btnAllowOnce, btnDenyOnce, btnDenyAlways, btnAllowAlways, btnCopy)
+	return defaultCancel(newDialog(titleMore, text, detailsWidth(conn), timeout, btnCopy, btnBack, btnDenyAlways, btnAllowAlways))
 }
 
 type scopeOption struct {
@@ -230,18 +274,40 @@ type scopeOption struct {
 	label string
 }
 
-func scopeOptions(conn *pb.Connection) []scopeOption {
-	prog := clean(filepath.Base(conn.ProcessPath))
-	dest := clean(conn.DstHost)
+// scopeOptions lists what an "always" rule may cover. Allowing an interpreter
+// or network helper to any host would allow every script or sandbox, so that
+// choice is left out; the exact command line tells them apart.
+func scopeOptions(conn *pb.Connection, action string) []scopeOption {
+	prog := label(filepath.Base(conn.ProcessPath))
+	dest := label(conn.DstHost)
 	if dest == "" {
-		dest = clean(conn.DstIp)
+		dest = label(conn.DstIp)
 	}
+	tooBroad := action == rules.ActionAllow &&
+		(program.IsInterpreter(conn.ProcessPath) || program.IsNetworkHelper(conn.ProcessPath))
+
 	// Most specific first; this is the order the user sees.
-	return []scopeOption{
-		{rules.ScopeProgramHost, prog + " to " + dest + " only"},
-		{rules.ScopeProgram, prog + " to any host"},
-		{rules.ScopeHost, "Any program to " + dest},
+	var opts []scopeOption
+	if rules.Command(conn) != "" {
+		opts = append(opts, scopeOption{rules.ScopeCommandHost, "This _exact command to " + dest + " only"})
+		// Without arguments (a bare "python3") the command identifies nothing.
+		if !tooBroad || len(conn.ProcessArgs) > 1 {
+			opts = append(opts, scopeOption{rules.ScopeCommand, "This exact _command to any host"})
+		}
 	}
+	if w, ok := program.FindWrapped(conn.ProcessPath, conn.ProcessArgs); ok {
+		// Better than anything about pasta itself, so it takes that place.
+		name := label(w.Name) + " in pasta"
+		opts = append(opts,
+			scopeOption{rules.ScopeWrappedHost, name + " _to " + dest + " only"},
+			scopeOption{rules.ScopeWrapped, name + " to _any host"})
+	} else {
+		opts = append(opts, scopeOption{rules.ScopeProgramHost, prog + " _to " + dest + " only"})
+		if !tooBroad {
+			opts = append(opts, scopeOption{rules.ScopeProgram, prog + " to _any host"})
+		}
+	}
+	return append(opts, scopeOption{rules.ScopeHost, "Any _program to " + dest})
 }
 
 func scopeArgs(conn *pb.Connection, action string, opts []scopeOption, timeout time.Duration) dialog {
@@ -252,38 +318,108 @@ func scopeArgs(conn *pb.Connection, action string, opts []scopeOption, timeout t
 	for i := last - 1; i >= 0; i-- {
 		extra = append(extra, opts[i].label)
 	}
-	d := newDialog(text, timeout, opts[last].label, btnBack, extra...)
 	// Enter must not pick the broadest scope (OK), so it goes Back.
-	d.args = append(d.args, "--default-cancel")
-	return d
+	return defaultCancel(newDialog(titleScope, text, detailsWidth(conn), timeout, opts[last].label, btnBack, extra...))
 }
 
-// Text renders the connection as Pango markup; every field is
-// attacker-controlled and therefore escaped.
+const (
+	decisionWidth = 360 // zenity adds about 120
+	// The decision dialog shows at most two lines of the command.
+	shortCommand = 80
+	// Beyond longCommand runes the other dialogs are widened; beyond maxCommand
+	// the middle is hidden so the buttons stay on screen (about 820 px high).
+	longCommand = 200
+	maxCommand  = 2000
+	// Runs without spaces that fit on one line of the decision dialog and of
+	// the others.
+	shortUnbroken = 35
+	maxUnbroken   = 60
+)
+
+func detailsWidth(conn *pb.Connection) int {
+	if utf8.RuneCountInString(rules.Command(conn)) > longCommand {
+		return 900
+	}
+	return 520
+}
+
+// Text renders the connection as Pango markup for the larger dialogs, where
+// the command matters because a rule may cover exactly that.
 func Text(conn *pb.Connection) string {
-	e := func(s string) string { return html.EscapeString(clean(s)) }
+	command := rules.Command(conn)
+	if head, tail, hidden := cutMiddle(command, maxCommand); hidden > 0 {
+		command = fmt.Sprintf("%s [… %d characters hidden, use Copy details to see them …] %s", head, hidden, tail)
+	}
+	return details(conn, command, func(s string) string { return breakable(s, maxUnbroken) })
+}
+
+// shortText is a summary for the decision dialog. It names the user only when
+// that is someone else, such as root or a service account.
+func shortText(conn *pb.Connection) string {
+	e := func(s string) string { return html.EscapeString(breakable(clean(s), shortUnbroken)) }
+	dest := conn.DstHost
+	if dest == "" {
+		dest = conn.DstIp
+	}
+	text := fmt.Sprintf("%s to\n<b>%s</b> port %d/%s", programText(conn, e), e(dest), conn.DstPort, e(conn.Protocol))
+	command := rules.Command(conn)
+	if head, tail, hidden := cutMiddle(command, shortCommand); hidden > 0 {
+		command = head + " […] " + tail
+	}
+	if command != "" {
+		text += "\n<small>" + e(command) + "</small>"
+	}
+	if int(conn.UserId) != os.Getuid() {
+		text += "\nUser: " + e(userName(conn))
+	}
+	return text
+}
+
+// programText names the program, and what it runs if it is a sandbox helper.
+func programText(conn *pb.Connection, e func(string) string) string {
+	if conn.ProcessPath == "" {
+		return "<b>unknown process</b>"
+	}
+	text := "<b>" + e(conn.ProcessPath) + "</b>"
+	if w, ok := program.FindWrapped(conn.ProcessPath, conn.ProcessArgs); ok {
+		text += " running <b>" + e(w.Name) + "</b>"
+	}
+	return text
+}
+
+func userName(conn *pb.Connection) string {
+	id := strconv.FormatUint(uint64(conn.UserId), 10)
+	if u, err := user.LookupId(id); err == nil {
+		return fmt.Sprintf("%s (%s)", u.Username, id)
+	}
+	return id
+}
+
+// PlainText is Text without markup and with the whole command, for the
+// clipboard. details escapes every field, so its only tags are the <b> it
+// adds itself.
+func PlainText(conn *pb.Connection) string {
+	text := details(conn, rules.Command(conn), func(s string) string { return s })
+	return html.UnescapeString(strings.NewReplacer("<b>", "", "</b>", "").Replace(text))
+}
+
+// details describes the connection as Pango markup; every field is
+// attacker-controlled and therefore escaped, after passing through format.
+func details(conn *pb.Connection, command string, format func(string) string) string {
+	e := func(s string) string { return html.EscapeString(format(clean(s))) }
 	dest := "<b>" + e(conn.DstIp) + "</b>"
 	if conn.DstHost != "" {
 		dest = fmt.Sprintf("<b>%s</b> (%s)", e(conn.DstHost), e(conn.DstIp))
 	}
-	prog := conn.ProcessPath
-	if prog == "" {
-		prog = "unknown process"
-	}
-	uname := strconv.FormatUint(uint64(conn.UserId), 10)
-	if u, err := user.LookupId(uname); err == nil {
-		uname = fmt.Sprintf("%s (%d)", u.Username, conn.UserId)
-	}
-	return fmt.Sprintf("<b>%s</b> wants to connect to\n%s port %d/%s\n\nCommand: %s\nUser: %s   PID: %d",
-		e(prog), dest, conn.DstPort, e(conn.Protocol),
-		e(truncate(strings.Join(conn.ProcessArgs, " "), 200)),
-		e(uname), conn.ProcessId)
+	return fmt.Sprintf("%s wants to connect to\n%s port %d/%s\n\nCommand: %s\nUser: %s   PID: %d",
+		programText(conn, e), dest, conn.DstPort, e(conn.Protocol),
+		e(command),
+		e(userName(conn)), conn.ProcessId)
 }
 
-// PlainText is Text without markup, for the clipboard. Text escapes every
-// field, so its only tags are the <b> it adds itself.
-func PlainText(conn *pb.Connection) string {
-	return html.UnescapeString(strings.NewReplacer("<b>", "", "</b>", "").Replace(Text(conn)))
+// label prepares s for a button, where a single underscore is a shortcut.
+func label(s string) string {
+	return strings.ReplaceAll(clean(s), "_", "__")
 }
 
 // clean drops control characters, which could fake extra lines in labels.
@@ -296,11 +432,33 @@ func clean(s string) string {
 	}, s)
 }
 
-func truncate(s string, max int) string {
-	if utf8.RuneCountInString(s) <= max {
-		return s
+// cutMiddle splits s into a head and tail of max runes together and reports
+// how many runes between them are left out.
+func cutMiddle(s string, max int) (head, tail string, hidden int) {
+	r := []rune(s)
+	hidden = len(r) - max
+	if hidden <= 0 {
+		return s, "", 0
 	}
-	return string([]rune(s)[:max-1]) + "…"
+	n := max - max/4
+	return string(r[:n]), string(r[n+hidden:]), hidden
+}
+
+// breakable adds zero-width spaces to runs of over max runes without spaces. zenity would
+// otherwise stretch the window past the screen edge to fit them on one line.
+func breakable(s string, max int) string {
+	var b strings.Builder
+	run := 0
+	for _, r := range s {
+		if r == ' ' {
+			run = 0
+		} else if run++; run > max {
+			b.WriteRune('\u200b')
+			run = 1
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func capitalize(s string) string {

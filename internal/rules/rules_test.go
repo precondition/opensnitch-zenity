@@ -2,6 +2,7 @@ package rules
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ var now = time.Unix(1700000000, 0)
 func curl() *pb.Connection {
 	return &pb.Connection{
 		Protocol: "tcp", DstIp: "93.184.216.34", DstHost: "example.com", DstPort: 443,
-		UserId: 1000, ProcessId: 42, ProcessPath: "/usr/bin/curl",
+		UserId: 1000, ProcessId: 42, ProcessPath: "/usr/bin/curl", ProcessArgs: []string{"curl", "-O", "example.com/A"},
 	}
 }
 
@@ -39,6 +40,8 @@ func TestBuildScopes(t *testing.T) {
 		{ScopeProgram, []op{{"simple", "process.path", "/usr/bin/curl"}}},
 		{ScopeHost, []op{{"simple", "dest.host", "example.com"}}},
 		{ScopeProgramHost, []op{{"simple", "process.path", "/usr/bin/curl"}, {"simple", "dest.host", "example.com"}}},
+		{ScopeCommand, []op{{"simple", "process.path", "/usr/bin/curl"}, {"simple", "process.command", "curl -O example.com/A"}}},
+		{ScopeCommandHost, []op{{"simple", "process.path", "/usr/bin/curl"}, {"simple", "process.command", "curl -O example.com/A"}, {"simple", "dest.host", "example.com"}}},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.scope), func(t *testing.T) {
@@ -79,6 +82,48 @@ func TestListOperatorMatchesStockUI(t *testing.T) {
 	}
 }
 
+func TestCommandIsCaseSensitive(t *testing.T) {
+	r, err := Build("allow", "always", ScopeCommandHost, curl(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range r.Operator.List {
+		if o.Sensitive != (o.Operand == "process.command") {
+			t.Errorf("%s: sensitive = %v", o.Operand, o.Sensitive)
+		}
+	}
+}
+
+func TestBuildWrapped(t *testing.T) {
+	c := curl()
+	c.ProcessPath = "/usr/bin/passt.avx2"
+	c.ProcessArgs = strings.Fields("pasta -q -- bwrap --args 9 -- claude --resume")
+	r, err := Build("allow", "always", ScopeWrappedHost, c, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []op{
+		{"simple", "process.path", "/usr/bin/passt.avx2"},
+		{"regexp", "process.command", `(?s)^pasta -q -- bwrap --args [^ ]* -- claude(?: .*)?$`},
+		{"simple", "dest.host", "example.com"},
+	}
+	if got := flatten(r.Operator); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if !r.Operator.List[1].Sensitive {
+		t.Error("the daemon would lowercase the expression")
+	}
+	if r.Name != "allow-always-list-usr-bin-passt-avx2-example-com-claude" {
+		t.Errorf("name %q", r.Name)
+	}
+	if r, err = Build("allow", "always", ScopeWrapped, c, now); err != nil || len(r.Operator.List) != 2 {
+		t.Errorf("got %v, %v", r, err)
+	}
+	if _, err := Build("allow", "always", ScopeWrapped, curl(), now); err == nil {
+		t.Error("curl wraps nothing")
+	}
+}
+
 func TestBuildUsesIPWithoutHostname(t *testing.T) {
 	c := curl()
 	c.DstHost = ""
@@ -94,6 +139,8 @@ func TestBuildUsesIPWithoutHostname(t *testing.T) {
 func TestBuildRejectsBadInput(t *testing.T) {
 	noPath := curl()
 	noPath.ProcessPath = ""
+	noArgs := curl()
+	noArgs.ProcessArgs = nil
 	tests := []struct {
 		name             string
 		action, duration string
@@ -104,6 +151,7 @@ func TestBuildRejectsBadInput(t *testing.T) {
 		{"duration", "allow", "forever", ScopeProgram, curl()},
 		{"scope", "allow", "once", "everything", curl()},
 		{"missing path", "allow", "once", ScopeProgram, noPath},
+		{"missing command", "allow", "once", ScopeCommand, noArgs},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 	"github.com/vmartinv/opensnitch-zenity/internal/rules"
 )
 
-// opensnitchd gives up on AskRule after 120s; both dialogs share the
+// opensnitchd gives up on AskRule after 120s; all dialogs share the
 // timeout, and the rest is margin for zenity start-up and the reply.
 const maxPromptTimeout = 110 * time.Second
 

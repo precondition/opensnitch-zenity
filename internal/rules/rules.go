@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vmartinv/opensnitch-zenity/internal/program"
 	pb "github.com/vmartinv/opensnitch-zenity/proto"
 )
 
@@ -22,10 +23,12 @@ const (
 
 	typeSimple = "simple"
 	typeList   = "list"
+	typeRegexp = "regexp"
 
-	operandProcessPath = "process.path"
-	operandDestHost    = "dest.host"
-	operandDestIP      = "dest.ip"
+	operandProcessPath    = "process.path"
+	operandProcessCommand = "process.command"
+	operandDestHost       = "dest.host"
+	operandDestIP         = "dest.ip"
 )
 
 // Actions in the order they are offered; the first one is preselected.
@@ -40,6 +43,10 @@ const (
 	ScopeProgram     Scope = "program"
 	ScopeProgramHost Scope = "program+host"
 	ScopeHost        Scope = "host"
+	ScopeCommand     Scope = "command"
+	ScopeCommandHost Scope = "command+host"
+	ScopeWrapped     Scope = "wrapped" // the program a sandbox helper runs
+	ScopeWrappedHost Scope = "wrapped+host"
 )
 
 func ValidAction(a string) bool {
@@ -78,6 +85,15 @@ func Build(action, duration string, scope Scope, conn *pb.Connection, now time.T
 		ops = []*pb.Operator{simple(operandProcessPath, conn.ProcessPath)}
 	case ScopeProgramHost:
 		ops = []*pb.Operator{simple(operandProcessPath, conn.ProcessPath), dest}
+	case ScopeCommand:
+		ops = []*pb.Operator{simple(operandProcessPath, conn.ProcessPath), commandOperator(conn)}
+	case ScopeCommandHost:
+		ops = []*pb.Operator{simple(operandProcessPath, conn.ProcessPath), commandOperator(conn), dest}
+	case ScopeWrapped, ScopeWrappedHost:
+		ops = []*pb.Operator{simple(operandProcessPath, conn.ProcessPath), wrappedOperator(conn)}
+		if scope == ScopeWrappedHost {
+			ops = append(ops, dest)
+		}
 	default:
 		return nil, fmt.Errorf("invalid scope %q", scope)
 	}
@@ -94,10 +110,21 @@ func Build(action, duration string, scope Scope, conn *pb.Connection, now time.T
 		op = listOperator(ops)
 	}
 
+	// Commands go last: they can be long, and names are cut off.
 	parts := []string{action, duration, kind}
+	command := ""
 	for _, o := range ops {
-		parts = append(parts, o.Data)
+		switch {
+		case o.Operand != operandProcessCommand:
+			parts = append(parts, o.Data)
+		case o.Type == typeRegexp:
+			w, _ := program.FindWrapped(conn.ProcessPath, conn.ProcessArgs)
+			command = w.Name
+		default:
+			command = o.Data
+		}
 	}
+	parts = append(parts, command)
 	return &pb.Rule{
 		Created:  now.Unix(),
 		Name:     Slug(strings.Join(parts, " ")),
@@ -134,6 +161,26 @@ func destOperator(conn *pb.Connection) *pb.Operator {
 	return simple(operandDestIP, conn.DstIp)
 }
 
+// Command is the command line as the daemon compares it to process.command.
+func Command(conn *pb.Connection) string {
+	return strings.Join(conn.ProcessArgs, " ")
+}
+
+// commandOperator is case-sensitive, unlike the others: Sync.py and sync.py
+// are different scripts.
+func commandOperator(conn *pb.Connection) *pb.Operator {
+	op := simple(operandProcessCommand, Command(conn))
+	op.Sensitive = true
+	return op
+}
+
+// wrappedOperator has no Data when the wrapped program is not known. It must
+// be case-sensitive: otherwise the daemon lowercases the expression.
+func wrappedOperator(conn *pb.Connection) *pb.Operator {
+	w, _ := program.FindWrapped(conn.ProcessPath, conn.ProcessArgs)
+	return &pb.Operator{Type: typeRegexp, Operand: operandProcessCommand, Data: w.Pattern, Sensitive: true}
+}
+
 func simple(operand, data string) *pb.Operator {
 	return &pb.Operator{Type: typeSimple, Operand: operand, Data: data}
 }
@@ -142,13 +189,14 @@ func simple(operand, data string) *pb.Operator {
 // carries the same operators as JSON for display purposes.
 func listOperator(ops []*pb.Operator) *pb.Operator {
 	type jsonOp struct {
-		Type    string `json:"type"`
-		Operand string `json:"operand"`
-		Data    string `json:"data"`
+		Type      string `json:"type"`
+		Operand   string `json:"operand"`
+		Data      string `json:"data"`
+		Sensitive bool   `json:"sensitive,omitempty"`
 	}
 	js := make([]jsonOp, len(ops))
 	for i, o := range ops {
-		js[i] = jsonOp{o.Type, o.Operand, o.Data}
+		js[i] = jsonOp{o.Type, o.Operand, o.Data, o.Sensitive}
 	}
 	data, _ := json.Marshal(js)
 	return &pb.Operator{Type: typeList, Operand: typeList, Data: string(data), List: ops}

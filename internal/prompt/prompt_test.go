@@ -49,22 +49,123 @@ func TestPlainTextHasNoMarkup(t *testing.T) {
 	}
 }
 
-func TestTextTruncatesArgsByRune(t *testing.T) {
+func TestWrappedProgramIsNamed(t *testing.T) {
 	c := conn()
-	c.ProcessArgs = []string{strings.Repeat("é", 500)}
-	if n := strings.Count(Text(c), "é"); n != 199 {
-		t.Errorf("kept %d runes of args, want 199", n)
+	c.ProcessPath, c.ProcessArgs = "/usr/bin/passt.avx2", strings.Fields("pasta --config-net -- bwrap --args 9 -- <b>a_b --resume")
+	const want = "<b>/usr/bin/passt.avx2</b> running <b>&lt;b&gt;a_b</b> "
+	for _, text := range []string{Text(c), shortText(c)} {
+		if !strings.HasPrefix(text, want) {
+			t.Errorf("got %q", text)
+		}
+	}
+	if l := labelFor(scopeOptions(c, "allow"), rules.ScopeWrappedHost); l != "<b>a__b in pasta _to example.com only" {
+		t.Errorf("label %q", l)
+	}
+	d := scopeArgs(c, "allow", scopeOptions(c, "allow"), time.Second)
+	if keys := strings.Join(shortcuts(d), ""); keys != "pbatce" {
+		t.Errorf("shortcuts %q", keys)
+	}
+}
+
+func TestLongCommands(t *testing.T) {
+	c := conn()
+	for _, tt := range []struct {
+		runes, shown int
+		width        string
+	}{
+		{100, 100, "--width=520"},
+		{1500, 1500, "--width=900"},
+		{5000, maxCommand, "--width=900"},
+	} {
+		c.ProcessArgs = []string{strings.Repeat("é", tt.runes-1) + "Z"}
+		text := Text(c)
+		if n := strings.Count(text, "é") + strings.Count(text, "Z"); n != tt.shown {
+			t.Errorf("%d runes: showed %d, want %d", tt.runes, n, tt.shown)
+		}
+		if !strings.Contains(text, "Z\nUser:") {
+			t.Errorf("%d runes: the end of the command is not shown", tt.runes)
+		}
+		if hidden := fmt.Sprintf("%d characters hidden", tt.runes-tt.shown); strings.Contains(text, hidden) != (tt.runes > tt.shown) {
+			t.Errorf("%d runes: wrong note about hidden characters", tt.runes)
+		}
+		if !strings.Contains(PlainText(c), "Command: "+c.ProcessArgs[0]+"\n") {
+			t.Errorf("%d runes: Copy details lacks the exact command", tt.runes)
+		}
+		for _, d := range []dialog{moreArgs(c, "", time.Second), scopeArgs(c, "allow", scopeOptions(c, "allow"), time.Second)} {
+			if !slices.Contains(d.args, tt.width) {
+				t.Errorf("%d runes: args lack %s", tt.runes, tt.width)
+			}
+		}
+	}
+}
+
+func TestDecisionDialogStaysSmall(t *testing.T) {
+	c := conn()
+	c.ProcessArgs = []string{"pasta", strings.Repeat("é", 5000), "END"}
+	args := strings.Join(decisionArgs(c, time.Second).args, "\n")
+	if n := strings.Count(args, "é"); n > shortCommand {
+		t.Errorf("showed %d runes of the command, want at most %d", n, shortCommand)
+	}
+	for _, want := range []string{"--width=360", "<small>pasta é", " […] ", " END</small>"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("args lack %q", want)
+		}
+	}
+}
+
+func TestBreakable(t *testing.T) {
+	x := strings.Repeat("x", maxUnbroken)
+	for in, want := range map[string]string{
+		x + " " + x: x + " " + x,
+		x + "yz":    x + "\u200byz",
+	} {
+		if got := breakable(in, maxUnbroken); got != want {
+			t.Errorf("breakable(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
 func TestDecisionDialogClosingDenies(t *testing.T) {
-	d := decisionArgs(conn(), "", 30*time.Second)
+	d := decisionArgs(conn(), 30*time.Second)
 	args := strings.Join(d.args, "\n")
-	for _, want := range []string{"--question", "--timeout=30", "--cancel-label=Deny once", "--ok-label=Allow once",
-		"--extra-button=Allow always", "--extra-button=Deny always", "--extra-button=Copy details"} {
+	for _, want := range []string{"--question", "--timeout=30", "--cancel-label=_Deny once", "--ok-label=_Allow once", "--extra-button=_More…"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("args lack %q", want)
 		}
+	}
+	if slices.Contains(d.args, "--default-cancel") {
+		t.Error("Enter should pick Allow once")
+	}
+	if n := strings.Count(args, "--extra-button="); n != 1 {
+		t.Errorf("%d extra buttons; more than one does not fit in a row", n)
+	}
+}
+
+func TestMoreDialogEnterIsBack(t *testing.T) {
+	d := moreArgs(conn(), "", 30*time.Second)
+	if !slices.Contains(d.args, "--default-cancel") || d.cancel != btnBack {
+		t.Errorf("default is not %q: %v", btnBack, d.args)
+	}
+	for _, b := range []string{btnAllowAlways, btnDenyAlways} {
+		if !slices.Contains(d.args, "--extra-button="+b) {
+			t.Errorf("args lack button %q", b)
+		}
+	}
+}
+
+func TestShortText(t *testing.T) {
+	c := conn()
+	c.UserId = uint32(os.Getuid())
+	if got, want := shortText(c), "<b>/usr/bin/curl</b> to\n<b>example.com</b> port 443/tcp\n<small>curl https://example.com</small>"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	c.UserId++
+	if !strings.Contains(shortText(c), "\nUser: ") {
+		t.Error("another user's connection does not name the user")
+	}
+	c.ProcessPath, c.DstHost, c.ProcessArgs = "/tmp/<i>&", "", nil
+	if got := shortText(c); !strings.HasPrefix(got, "<b>/tmp/&lt;i&gt;&amp;</b> to\n<b>93.184.216.34</b> port 443/tcp\nUser: ") {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -72,7 +173,7 @@ func TestScopeLabelsAreDistinctAndClean(t *testing.T) {
 	c := conn()
 	c.ProcessPath = "/tmp/Any program\nfake"
 	c.DstHost = ""
-	opts := scopeOptions(c)
+	opts := scopeOptions(c, "allow")
 	seen := map[string]bool{}
 	for _, o := range opts {
 		if strings.ContainsAny(o.label, "\n\r") || seen[o.label] {
@@ -82,6 +183,76 @@ func TestScopeLabelsAreDistinctAndClean(t *testing.T) {
 	}
 	if l := labelFor(opts, rules.ScopeHost); !strings.Contains(l, "93.184.216.34") {
 		t.Errorf("host label should fall back to IP: %q", l)
+	}
+}
+
+func TestScopeOptionsPerProgram(t *testing.T) {
+	const (
+		ch = rules.ScopeCommandHost
+		c  = rules.ScopeCommand
+		ph = rules.ScopeProgramHost
+		p  = rules.ScopeProgram
+		h  = rules.ScopeHost
+		wh = rules.ScopeWrappedHost
+		w  = rules.ScopeWrapped
+	)
+	claude := strings.Fields("pasta --config-net -- bwrap --args 9 -- claude --resume")
+	tests := []struct {
+		name, action, path string
+		args               []string
+		want               []rules.Scope
+	}{
+		{"normal program", "allow", "/usr/bin/curl", []string{"curl", "x"}, []rules.Scope{ch, c, ph, p, h}},
+		{"unknown command", "allow", "/usr/bin/curl", nil, []rules.Scope{ph, p, h}},
+		{"script", "allow", "/usr/bin/python3.14", []string{"python3", "/a.py"}, []rules.Scope{ch, c, ph, h}},
+		{"bare interpreter", "allow", "/usr/bin/bash", []string{"bash"}, []rules.Scope{ch, ph, h}},
+		{"deny script", "deny", "/usr/bin/python3.14", []string{"python3", "/a.py"}, []rules.Scope{ch, c, ph, p, h}},
+		{"sandbox helper", "allow", "/usr/bin/passt.avx2", []string{"pasta", "--config-net"}, []rules.Scope{ch, c, ph, h}},
+		{"known program in sandbox", "allow", "/usr/bin/passt.avx2", claude, []rules.Scope{ch, c, wh, w, h}},
+		{"deny known program in sandbox", "deny", "/usr/bin/passt.avx2", claude, []rules.Scope{ch, c, wh, w, h}},
+		{"deny sandbox helper", "deny", "/usr/bin/passt.avx2", []string{"pasta", "--config-net"}, []rules.Scope{ch, c, ph, p, h}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cn := conn()
+			cn.ProcessPath, cn.ProcessArgs = tt.path, tt.args
+			var got []rules.Scope
+			for _, o := range scopeOptions(cn, tt.action) {
+				got = append(got, o.scope)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// shortcuts returns the Alt letters of a dialog's buttons.
+func shortcuts(d dialog) (keys []string) {
+	for _, a := range d.args {
+		name, l, _ := strings.Cut(a, "=")
+		if name == "--ok-label" || name == "--cancel-label" || name == "--extra-button" {
+			_, after, _ := strings.Cut(strings.ReplaceAll(l, "__", ""), "_")
+			keys = append(keys, strings.ToLower(after[:min(1, len(after))]))
+		}
+	}
+	return keys
+}
+
+func TestEveryButtonHasItsOwnShortcut(t *testing.T) {
+	c := conn()
+	c.ProcessPath, c.DstHost = "/usr/bin/my_prog", "_dns.a_b.example"
+	for _, d := range []dialog{decisionArgs(c, time.Second), moreArgs(c, "", time.Second), scopeArgs(c, "allow", scopeOptions(c, "allow"), time.Second)} {
+		seen := map[string]bool{}
+		for _, k := range shortcuts(d) {
+			if k == "" || seen[k] {
+				t.Errorf("missing or repeated shortcut %q in %q", k, d.args)
+			}
+			seen[k] = true
+		}
+	}
+	if l := labelFor(scopeOptions(c, "allow"), rules.ScopeProgramHost); l != "my__prog _to __dns.a__b.example only" {
+		t.Errorf("label %q does not show underscores", l)
 	}
 }
 
@@ -124,7 +295,7 @@ func labelFor(opts []scopeOption, s rules.Scope) string {
 }
 
 func TestPrompt(t *testing.T) {
-	opts := scopeOptions(conn())
+	opts := scopeOptions(conn(), "allow")
 	tests := []struct {
 		name    string
 		answers []string
@@ -133,13 +304,15 @@ func TestPrompt(t *testing.T) {
 	}{
 		{"allow once", []string{pressOK}, Choice{"allow", "once", rules.ScopeProgram}, 1},
 		{"deny once", []string{pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 1},
-		{"allow always, any host", []string{press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgram))}, Choice{"allow", "always", rules.ScopeProgram}, 2},
-		{"allow always, this host", []string{press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgramHost))}, Choice{"allow", "always", rules.ScopeProgramHost}, 2},
-		{"deny always, any program (OK button)", []string{press(btnDenyAlways), pressOK}, Choice{"deny", "always", rules.ScopeHost}, 2},
-		{"always, back, deny once", []string{press(btnDenyAlways), pressCancel, pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 3},
-		{"always, back, always again", []string{press(btnDenyAlways), pressCancel, press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgramHost))},
-			Choice{"allow", "always", rules.ScopeProgramHost}, 4},
-		{"always then scope timeout", []string{press(btnAllowAlways), timeout}, Choice{"allow", "once", rules.ScopeProgram}, 2},
+		{"allow always, any host", []string{press(btnMore), press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgram))}, Choice{"allow", "always", rules.ScopeProgram}, 3},
+		{"allow always, this host", []string{press(btnMore), press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgramHost))}, Choice{"allow", "always", rules.ScopeProgramHost}, 3},
+		{"allow always, this command", []string{press(btnMore), press(btnAllowAlways), press(labelFor(opts, rules.ScopeCommand))}, Choice{"allow", "always", rules.ScopeCommand}, 3},
+		{"allow always, this command and host", []string{press(btnMore), press(btnAllowAlways), press(labelFor(opts, rules.ScopeCommandHost))}, Choice{"allow", "always", rules.ScopeCommandHost}, 3},
+		{"deny always, any program (OK button)", []string{press(btnMore), press(btnDenyAlways), pressOK}, Choice{"deny", "always", rules.ScopeHost}, 3},
+		{"always, back, deny once", []string{press(btnMore), press(btnDenyAlways), pressCancel, pressCancel, pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 5},
+		{"always, back, always again", []string{press(btnMore), press(btnDenyAlways), pressCancel, press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgramHost))},
+			Choice{"allow", "always", rules.ScopeProgramHost}, 5},
+		{"always then scope timeout", []string{press(btnMore), press(btnAllowAlways), timeout}, Choice{"allow", "once", rules.ScopeProgram}, 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -167,7 +340,7 @@ func TestPromptCopyDetails(t *testing.T) {
 		{"fails", errors.New("wl-copy: not found"), "Copy failed: wl-copy: not found"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			path, calls := fakeZenity(t, press(btnCopy), pressOK)
+			path, calls := fakeZenity(t, press(btnMore), press(btnCopy), pressCancel, pressOK)
 			var copied string
 			z := &Zenity{Path: path, Timeout: time.Second, Copy: func(_ context.Context, text string) error {
 				copied = text
@@ -181,9 +354,9 @@ func TestPromptCopyDetails(t *testing.T) {
 				t.Errorf("copied %q", copied)
 			}
 			log, _ := os.ReadFile(calls)
-			if dialogs := strings.Split(strings.TrimSpace(string(log)), "\n--question"); len(dialogs) != 2 ||
-				strings.Contains(dialogs[0], tt.note) || !strings.Contains(dialogs[1], tt.note) {
-				t.Errorf("want 2 dialogs, the second noting %q:\n%s", tt.note, log)
+			if dialogs := strings.Split(strings.TrimSpace(string(log)), "\n--question"); len(dialogs) != 4 ||
+				strings.Contains(dialogs[1], tt.note) || !strings.Contains(dialogs[2], tt.note) {
+				t.Errorf("want 4 dialogs, the third noting %q:\n%s", tt.note, log)
 			}
 		})
 	}
@@ -192,7 +365,7 @@ func TestPromptCopyDetails(t *testing.T) {
 func TestPromptWithoutProcessSkipsScope(t *testing.T) {
 	c := conn()
 	c.ProcessPath = ""
-	path, _ := fakeZenity(t, press(btnAllowAlways))
+	path, _ := fakeZenity(t, press(btnMore), press(btnAllowAlways))
 	got, err := (&Zenity{Path: path, Timeout: time.Second}).Prompt(context.Background(), c)
 	want := Choice{"allow", "always", rules.ScopeHost}
 	if err != nil || got != want {
@@ -209,8 +382,9 @@ func TestPromptErrors(t *testing.T) {
 	}{
 		{"zenity timeout", []string{"echo junk; exit 5"}, time.Second, true},
 		{"hung zenity", []string{"sleep 10"}, 0, true},
+		{"zenity timeout after More", []string{press(btnMore), timeout}, time.Second, true},
 		{"unknown button", []string{press("Something else")}, time.Second, false},
-		{"unknown scope", []string{press(btnAllowAlways), press("nope")}, time.Second, false},
+		{"unknown scope", []string{press(btnMore), press(btnAllowAlways), press("nope")}, time.Second, false},
 		{"zenity crash", []string{"exit 255"}, time.Second, false},
 	}
 	for _, tt := range tests {
@@ -228,7 +402,7 @@ func TestPromptErrors(t *testing.T) {
 }
 
 func TestScopeDialogEnterIsBack(t *testing.T) {
-	d := scopeArgs(conn(), "allow", scopeOptions(conn()), 30*time.Second)
+	d := scopeArgs(conn(), "allow", scopeOptions(conn(), "allow"), 30*time.Second)
 	if !slices.Contains(d.args, "--default-cancel") || d.cancel != btnBack {
 		t.Errorf("scope dialog default is not %q: %v", btnBack, d.args)
 	}
