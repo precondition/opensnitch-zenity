@@ -106,8 +106,10 @@ func TestDaemonHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Subscribe: %v", err)
 	}
-	if got.Config != cfg.Config {
-		t.Errorf("Subscribe must hand back the daemon config, got %q", got.Config)
+	// The daemon applies this to whatever it cannot ask about while a dialog
+	// is open; "allow" would let those connections through.
+	if got.Config != `{"DefaultAction":"deny"}` {
+		t.Errorf("Subscribe must make the daemon deny by default, got %q", got.Config)
 	}
 
 	stream, err := c.Notifications(ctx)

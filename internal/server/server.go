@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -20,6 +21,11 @@ import (
 // Answers for an identical connection are reused for this long, so a burst
 // of retries from one program produces one dialog.
 const DedupWindow = 2 * time.Second
+
+// A denial sticks to its connection (same source port) for this long. The
+// daemon only drops the packet it asked about, and Linux resends an
+// unanswered SYN for about two minutes, which would prompt again each time.
+const DeniedWindow = 3 * time.Minute
 
 type Gate interface {
 	Usable(ctx context.Context) error
@@ -64,8 +70,38 @@ func (s *Server) Ping(_ context.Context, req *pb.PingRequest) (*pb.PingReply, er
 
 func (s *Server) Subscribe(_ context.Context, cfg *pb.ClientConfig) (*pb.ClientConfig, error) {
 	log.Info("Daemon %s %s subscribed", cfg.Name, cfg.Version)
-	// The daemon reads DefaultAction back out of the returned config.
-	return cfg, nil
+	reply := proto.Clone(cfg).(*pb.ClientConfig)
+	config, err := withDefaultAction(cfg.Config, s.defaultAction)
+	if err != nil {
+		// The daemon cannot parse it either, and then denies while connected.
+		log.Warn("Daemon config: %s", err)
+		return reply, nil
+	}
+	reply.Config = config
+	return reply, nil
+}
+
+// withDefaultAction sets the action the daemon applies, while this UI is
+// connected, to connections it cannot ask about because a dialog is already
+// open. With the usual "allow" from default-config.json, a program's other
+// connections would get through while the user is still deciding. The daemon
+// does not save it, so its own setting applies again without a UI.
+func withDefaultAction(config, action string) (string, error) {
+	var c map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(config), &c); err != nil {
+		return "", err
+	}
+	if c == nil {
+		return "", fmt.Errorf("not a JSON object: %q", config)
+	}
+	// Like the stock UI, never "reject": it kills the socket, while a dropped
+	// packet is sent again and can still be asked about.
+	if action != rules.ActionAllow {
+		action = rules.ActionDeny
+	}
+	c["DefaultAction"], _ = json.Marshal(action)
+	out, err := json.Marshal(c)
+	return string(out), err
 }
 
 // Notifications must stay open: the daemon treats a closed stream as the UI
@@ -91,7 +127,14 @@ func (s *Server) PostAlert(_ context.Context, a *pb.Alert) (*pb.MsgResponse, err
 
 func (s *Server) AskRule(ctx context.Context, conn *pb.Connection) (*pb.Rule, error) {
 	key := dedupKey(conn)
-	if r := s.cachedRule(key); r != nil {
+	deniedKey := fmt.Sprintf("%s\x00%s\x00%d", key, conn.SrcIp, conn.SrcPort)
+	recentRule := func() *pb.Rule {
+		if r := s.cachedRule(deniedKey); r != nil {
+			return r
+		}
+		return s.cachedRule(key)
+	}
+	if r := recentRule(); r != nil {
 		log.Debug("Reusing recent answer for %s", describe(conn))
 		return r, nil
 	}
@@ -105,7 +148,7 @@ func (s *Server) AskRule(ctx context.Context, conn *pb.Connection) (*pb.Rule, er
 	case <-ctx.Done():
 		return s.fallback(conn, "daemon gave up waiting"), nil
 	}
-	if r := s.cachedRule(key); r != nil {
+	if r := recentRule(); r != nil {
 		return r, nil
 	}
 
@@ -119,7 +162,10 @@ func (s *Server) AskRule(ctx context.Context, conn *pb.Connection) (*pb.Rule, er
 	}
 
 	log.Info("User chose %s %s (%s) for %s", rule.Action, rule.Duration, choice.Scope, describe(conn))
-	s.remember(key, rule)
+	s.remember(key, rule, DedupWindow)
+	if rule.Action != rules.ActionAllow && rule.Duration == rules.DurationOnce {
+		s.remember(deniedKey, rule, DeniedWindow)
+	}
 	return rule, nil
 }
 
@@ -145,7 +191,7 @@ func (s *Server) cachedRule(key string) *pb.Rule {
 	return proto.Clone(c.rule).(*pb.Rule)
 }
 
-func (s *Server) remember(key string, r *pb.Rule) {
+func (s *Server) remember(key string, r *pb.Rule, window time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -154,11 +200,13 @@ func (s *Server) remember(key string, r *pb.Rule) {
 			delete(s.recent, k)
 		}
 	}
-	s.recent[key] = cached{rule: proto.Clone(r).(*pb.Rule), expires: now.Add(DedupWindow)}
+	s.recent[key] = cached{rule: proto.Clone(r).(*pb.Rule), expires: now.Add(window)}
 }
 
+// dedupKey includes the command line so that an answer for one script is
+// never reused for another one run by the same interpreter.
 func dedupKey(c *pb.Connection) string {
-	return fmt.Sprintf("%d\x00%s\x00%s\x00%s\x00%d\x00%s", c.UserId, c.ProcessPath, c.DstHost, c.DstIp, c.DstPort, c.Protocol)
+	return fmt.Sprintf("%d\x00%s\x00%q\x00%s\x00%s\x00%d\x00%s", c.UserId, c.ProcessPath, c.ProcessArgs, c.DstHost, c.DstIp, c.DstPort, c.Protocol)
 }
 
 func describe(c *pb.Connection) string {

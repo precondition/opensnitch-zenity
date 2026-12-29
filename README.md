@@ -68,10 +68,17 @@ No dialog is shown, and `default_action` is applied once, when:
   (`LockedHint`), or
 - `locked_check_command` exits 0 (for lockers that do not set `LockedHint`).
 
-The daemon asks about one connection at a time and applies **its own**
-`DefaultAction` (from `/etc/opensnitchd/default-config.json`) to everything
-else while a dialog is open or when no UI is running. An identical connection
-repeated within 2 s reuses the previous answer instead of prompting again.
+The daemon asks about one connection at a time. **While a dialog is open, every
+other connection without a rule is dropped**, unless `default_action` is
+`allow`. Most programs try again, and then prompt or succeed. Like the stock
+UI, opensnitch-zenity sets this when the daemon connects to it, whatever
+`DefaultAction` is in `/etc/opensnitchd/default-config.json`; that setting
+applies only when no UI is running, and `allow` there (the usual default) means
+nothing is blocked then, except by rules.
+
+An identical connection repeated within 2 s reuses the previous answer instead
+of prompting again. *Deny once* also covers the same connection being retried
+for 3 minutes.
 
 ## Install
 
@@ -117,7 +124,8 @@ listening.
 ```toml
 socket = "unix:///tmp/osui.sock"   # must match Server.Address in default-config.json
 prompt_timeout = "110s"            # both dialogs together, 1s..110s
-default_action = "deny"            # deny | allow | reject, used when nobody answers
+default_action = "deny"            # deny | allow | reject, used when nobody answers;
+                                   # allow also lets others through while a dialog is open
 notify_on_default = false          # notify-send when default_action is applied
 log_level = "info"                 # debug | info | warn | error
 zenity_path = "zenity"
@@ -135,6 +143,9 @@ Logs go to stderr: `journalctl --user -u opensnitch-zenity -f`.
   system-wide, so other users, root and service accounts (Docker,
   NetworkManager, ...) ask you too; the dialog shows which user. Use rules
   (below) to decide for them in advance.
+- **Give background services rules early.** Without one, systemd-resolved
+  (name lookups for every program), time sync or a VPN stop working while a
+  dialog is open.
 - **Your own tools prompt too.** Allow your terminal tools, package manager and
   browser early, or the dialogs will keep coming.
 - **Socket security.** The socket is created mode 0600 in `/tmp`; the daemon
@@ -192,8 +203,9 @@ OpenSnitch v1.7.2. Rule replies mirror what the stock UI sends
 run `make proto`, and check the daemon's `daemon/ui/client.go` and
 `daemon/rule/rule.go` for changes.
 
-Manual end-to-end check (keep the daemon's `DefaultAction` at `allow` while
-experimenting so nothing gets cut off):
+Manual end-to-end check. `--default-action allow` keeps other programs online
+while you experiment, but then nothing is really blocked: to test that, leave
+it out and check that `curl` prints nothing until you allow it.
 
 ```sh
 sudo systemctl start opensnitchd
