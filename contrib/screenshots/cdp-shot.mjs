@@ -1,11 +1,10 @@
-// usage: node cdp-shot.mjs <url> <out.png> <profile-dir>
+// usage: node cdp-shot.mjs <url> <out.png> <profile-dir> <debugging-port>
 // Loads url in headless Chromium, waits for GTK Broadway to paint, and saves
 // a screenshot. Plain --screenshot fires before Broadway has drawn anything.
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
-const [url, out, profile] = process.argv.slice(2);
-const port = 9333;
+const [url, out, profile, port] = process.argv.slice(2);
 const chrome = spawn('chromium', [
   '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
   '--window-size=900,640', `--remote-debugging-port=${port}`,
