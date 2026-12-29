@@ -231,6 +231,7 @@ func (z *Zenity) run(ctx context.Context, d dialog) (string, error) {
 	cmd.WaitDelay = time.Second
 	// Without a UTF-8 locale, zenity would reject labels such as "More…".
 	cmd.Env = append(os.Environ(), "CHARSET=UTF-8")
+	defer applyStyle(cmd)()
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", ErrTimeout
@@ -357,11 +358,11 @@ func scopeArgs(conn *pb.Connection, action string, opts []scopeOption, timeout t
 }
 
 const (
-	pauseWidth = 460
+	pauseWidth = 400
 	// The decision dialog shows at most two lines of the command.
 	shortCommand = 80
 	// Beyond longCommand runes the other dialogs are widened; beyond maxCommand
-	// the middle is hidden so the buttons stay on screen (about 820 px high).
+	// the middle is hidden so the buttons stay on screen (about 700 px high).
 	longCommand = 200
 	maxCommand  = 2000
 	// Runs without spaces that fit on one line of the decision dialog and of
@@ -374,7 +375,7 @@ func detailsWidth(conn *pb.Connection) int {
 	if utf8.RuneCountInString(rules.Command(conn)) > longCommand {
 		return 900
 	}
-	return 520
+	return 480
 }
 
 // Text renders the connection as Pango markup for the larger dialogs, where

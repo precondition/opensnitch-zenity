@@ -1,0 +1,44 @@
+/* Replaces zenity's own style.css in our dialogs, see style.go. */
+
+/* The title stays the window title, for window rules, but is not shown. */
+window.messagedialog .heading-bin,
+window.messagedialog .heading-bin label {
+  font-size: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  opacity: 0;
+}
+
+window.messagedialog .message-area {
+  padding-top: 0;
+  padding-bottom: 0;
+  border-spacing: 0;
+}
+
+/* Zenity adds a margin of 12 px inside. */
+window.messagedialog .message-area > .child {
+  margin: -2px 0 -6px 0;
+  padding: 0;
+}
+
+/* Takes back its own pixel and the 12 px gap after it. */
+window.messagedialog .child image {
+  -gtk-icon-size: 1px;
+  min-width: 0;
+  margin: 0 -13px 0 0;
+  opacity: 0;
+}
+
+window.messagedialog .response-area {
+  padding: 8px 10px 10px 10px;
+  border-spacing: 6px;
+}
+
+window.messagedialog .response-area > button {
+  min-width: 0;
+  min-height: 0;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 0.93em;
+}

@@ -36,8 +36,8 @@ type Messages struct {
 }
 
 var English = &Messages{
-	DecisionWidth: 360,
-	DetailsWidth:  680,
+	DecisionWidth: 310,
+	DetailsWidth:  590,
 
 	AllowOnce:        "_Allow once",
 	DenyOnce:         "_Deny once",
@@ -59,7 +59,7 @@ var English = &Messages{
 	Program:          "%s to _any host",
 	AnyProgramToHost: "Any _program to %s",
 	InPasta:          "%s in pasta",
-	Summary:          "%s to\n<b>%s</b> port %d/%s",
+	Summary:          "%s to <b>%s</b> port %d/%s",
 	SummaryUser:      "User: %s",
 	Details:          "%s wants to connect to\n%s port %d/%s\n\nCommand: %s\nUser: %s   PID: %d",
 	Running:          " running <b>%s</b>",
@@ -80,8 +80,8 @@ var English = &Messages{
 
 // Japanese labels put the shortcut in parentheses, as is usual on desktops.
 var Japanese = &Messages{
-	DecisionWidth: 440,
-	DetailsWidth:  710,
+	DecisionWidth: 390,
+	DetailsWidth:  590,
 
 	AllowOnce:        "今回のみ許可(_A)",
 	DenyOnce:         "今回のみ拒否(_D)",
@@ -103,7 +103,7 @@ var Japanese = &Messages{
 	Program:          "%s → すべてのホスト(_A)",
 	AnyProgramToHost: "すべてのプログラム → %s(_P)",
 	InPasta:          "pasta 内の %s",
-	Summary:          "%s →\n<b>%s</b> ポート %d/%s",
+	Summary:          "%s → <b>%s</b> ポート %d/%s",
 	SummaryUser:      "ユーザー: %s",
 	Details:          "%s が\n%s ポート %d/%s に接続しようとしています\n\nコマンド: %s\nユーザー: %s   PID: %d",
 	Running:          "(<b>%s</b> を実行中)",

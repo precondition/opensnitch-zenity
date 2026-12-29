@@ -88,7 +88,7 @@ func TestLongCommands(t *testing.T) {
 		runes, shown int
 		width        string
 	}{
-		{100, 100, "--width=520"},
+		{100, 100, "--width=480"},
 		{1500, 1500, "--width=900"},
 		{5000, maxCommand, "--width=900"},
 	} {
@@ -119,7 +119,7 @@ func TestDecisionDialogStaysSmall(t *testing.T) {
 	if n := strings.Count(args, "é"); n > shortCommand {
 		t.Errorf("showed %d runes of the command, want at most %d", n, shortCommand)
 	}
-	for _, want := range []string{"--width=360", "<small>pasta é", " […] ", " END</small>"} {
+	for _, want := range []string{"--width=310", "<small>pasta é", " […] ", " END</small>"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("args lack %q", want)
 		}
@@ -169,7 +169,7 @@ func TestMoreDialogEnterIsBack(t *testing.T) {
 func TestShortText(t *testing.T) {
 	c := conn()
 	c.UserId = uint32(os.Getuid())
-	if got, want := shortText(c), "<b>/usr/bin/curl</b> to\n<b>example.com</b> port 443/tcp\n<small>curl https://example.com</small>"; got != want {
+	if got, want := shortText(c), "<b>/usr/bin/curl</b> to <b>example.com</b> port 443/tcp\n<small>curl https://example.com</small>"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	c.UserId++
@@ -177,7 +177,7 @@ func TestShortText(t *testing.T) {
 		t.Error("another user's connection does not name the user")
 	}
 	c.ProcessPath, c.DstHost, c.ProcessArgs = "/tmp/<i>&", "", nil
-	if got := shortText(c); !strings.HasPrefix(got, "<b>/tmp/&lt;i&gt;&amp;</b> to\n<b>93.184.216.34</b> port 443/tcp\nUser: ") {
+	if got := shortText(c); !strings.HasPrefix(got, "<b>/tmp/&lt;i&gt;&amp;</b> to <b>93.184.216.34</b> port 443/tcp\nUser: ") {
 		t.Errorf("got %q", got)
 	}
 }

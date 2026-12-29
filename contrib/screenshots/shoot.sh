@@ -26,7 +26,8 @@ shot() {
     gtk4-broadwayd :5 --port 8085 --address 127.0.0.1 >/dev/null 2>&1 &
     bp=$!
     sleep 1
-    XDG_CONFIG_HOME="$tmp/config" GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 zenity --question \
+    G_RESOURCE_OVERLAYS="/org/gnome/Zenity/style.css=$repo/internal/prompt/compact.css" \
+        XDG_CONFIG_HOME="$tmp/config" GDK_BACKEND=broadway BROADWAY_DISPLAY=:5 zenity --question \
         --icon=network-wired --timeout=60 "$@" >/dev/null 2>&1 &
     zp=$!
     sleep 2
@@ -37,16 +38,15 @@ shot() {
     echo "wrote $out"
 }
 
-shot "$repo/docs/prompt.png" --title="OpenSnitch" --width=360 --text='<b>/usr/bin/curl</b> to
-<b>example.com</b> port 443/tcp
+shot "$repo/docs/prompt.png" --title="OpenSnitch" --width=310 --text='<b>/usr/bin/curl</b> to <b>example.com</b> port 443/tcp
 <small>curl https://example.com</small>' \
     --ok-label="_Allow once" --cancel-label="_Deny once" --extra-button="_More…"
 
-shot "$repo/docs/more.png" --title="OpenSnitch details" --default-cancel --width=680 --text="$text" \
+shot "$repo/docs/more.png" --title="OpenSnitch details" --default-cancel --width=590 --text="$text" \
     --ok-label="_Copy details" --cancel-label="_Back" \
     --extra-button="_Pause…" --extra-button="_Deny always" --extra-button="_Allow always"
 
-shot "$repo/docs/scope.png" --title="OpenSnitch rule" --default-cancel --width=520 --text="<b>Allow always</b> for which connections?
+shot "$repo/docs/scope.png" --title="OpenSnitch rule" --default-cancel --width=480 --text="<b>Allow always</b> for which connections?
 
 $text" \
     --ok-label="Any _program to example.com" --cancel-label="_Back" \
