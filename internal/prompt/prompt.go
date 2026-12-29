@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/vmartinv/opensnitch-zenity/internal/i18n"
 	"github.com/vmartinv/opensnitch-zenity/internal/program"
 	"github.com/vmartinv/opensnitch-zenity/internal/rules"
 	pb "github.com/vmartinv/opensnitch-zenity/proto"
@@ -45,27 +46,9 @@ type Zenity struct {
 // leaving time to kill zenity and send the answer.
 const deadlineMargin = 3 * time.Second
 
-// The letter after an underscore is the button's Alt shortcut; zenity prints
-// labels with the underscore. Letters must be unique within a dialog.
-const (
-	btnAllowOnce   = "_Allow once"
-	btnDenyOnce    = "_Deny once"
-	btnAllowAlways = "_Allow always"
-	btnDenyAlways  = "_Deny always"
-	btnMore        = "_More…"
-	btnBack        = "_Back"
-	btnCopy        = "_Copy details"
-	btnPause       = "_Pause…"
-)
-
 // Window rules tell the dialogs apart by title: the first one pops up
 // uninvited and should not take focus, the others follow a button press.
-const (
-	titleDecision = "OpenSnitch"
-	titleMore     = "OpenSnitch details"
-	titleScope    = "OpenSnitch rule"
-	titlePause    = "OpenSnitch pause"
-)
+const titleDecision = "OpenSnitch"
 
 func (z *Zenity) Prompt(ctx context.Context, conn *pb.Connection) (Choice, error) {
 	// One budget for all dialogs, so time left after one goes to the next
@@ -87,13 +70,13 @@ func (z *Zenity) Prompt(ctx context.Context, conn *pb.Connection) (Choice, error
 			return Choice{}, err
 		}
 		switch pressed {
-		case btnAllowOnce:
+		case i18n.T.AllowOnce:
 			once.Action = rules.ActionAllow
 			return once, nil
-		case btnDenyOnce:
+		case i18n.T.DenyOnce:
 			once.Action = rules.ActionDeny
 			return once, nil
-		case btnMore:
+		case i18n.T.More:
 			c, back, err := z.more(ctx, conn, once, deadline)
 			if !back {
 				return c, err
@@ -118,20 +101,20 @@ func (z *Zenity) more(ctx context.Context, conn *pb.Connection, c Choice, deadli
 		}
 		note = ""
 		switch pressed {
-		case btnAllowAlways:
+		case i18n.T.AllowAlways:
 			c.Action = rules.ActionAllow
-		case btnDenyAlways:
+		case i18n.T.DenyAlways:
 			c.Action = rules.ActionDeny
-		case btnCopy:
+		case i18n.T.Copy:
 			note = z.copyDetails(ctx, conn)
 			continue
-		case btnPause:
+		case i18n.T.Pause:
 			c, back, err := z.pause(ctx, deadline)
 			if back {
 				continue
 			}
 			return c, false, err
-		case btnBack:
+		case i18n.T.Back:
 			return Choice{}, true, nil
 		default:
 			return Choice{}, false, fmt.Errorf("unexpected zenity answer %q", pressed)
@@ -147,11 +130,15 @@ func (z *Zenity) more(ctx context.Context, conn *pb.Connection, c Choice, deadli
 	}
 }
 
-// Pause lengths, in the order they are shown.
-var pauses = []struct{ label, duration string }{
-	{"_5 minutes", "5m"},
-	{"_30 minutes", "30m"},
-	{"1 _hour", "1h"},
+type pauseOption struct{ label, duration string }
+
+// pauseOptions are in the order they are shown.
+func pauseOptions() [3]pauseOption {
+	return [3]pauseOption{
+		{i18n.T.Pause5Minutes, "5m"},
+		{i18n.T.Pause1Hour, "1h"},
+		{i18n.T.Pause4Hours, "4h"},
+	}
 }
 
 // pause asks how long to let everything through. back is true when the user
@@ -164,10 +151,10 @@ func (z *Zenity) pause(ctx context.Context, deadline time.Time) (_ Choice, back 
 	if err != nil {
 		return Choice{}, false, err
 	}
-	if pressed == btnBack {
+	if pressed == i18n.T.Back {
 		return Choice{}, true, nil
 	}
-	for _, p := range pauses {
+	for _, p := range pauseOptions() {
 		if p.label == pressed {
 			return Choice{Action: rules.ActionAllow, Duration: p.duration, Scope: rules.ScopeEverything}, false, nil
 		}
@@ -176,9 +163,8 @@ func (z *Zenity) pause(ctx context.Context, deadline time.Time) (_ Choice, back 
 }
 
 func pauseArgs(timeout time.Duration) dialog {
-	const text = "<b>Pause OpenSnitch</b> for how long?\n\n" +
-		"Until then, everything is let through without asking, including what your rules deny."
-	return defaultCancel(newDialog(titlePause, text, decisionWidth+100, timeout, pauses[0].label, btnBack, pauses[1].label, pauses[2].label))
+	pauses := pauseOptions()
+	return defaultCancel(newDialog(titleDecision+" "+i18n.T.TitlePause, i18n.T.PauseText, pauseWidth, timeout, pauses[0].label, i18n.T.Back, pauses[1].label, pauses[2].label))
 }
 
 // scope asks what an "always" rule covers. Running out of time still applies
@@ -195,7 +181,7 @@ func (z *Zenity) scope(ctx context.Context, conn *pb.Connection, c Choice, deadl
 	if err != nil {
 		return Choice{}, false, err
 	}
-	if pressed == btnBack {
+	if pressed == i18n.T.Back {
 		return Choice{}, true, nil
 	}
 	for _, o := range opts {
@@ -214,9 +200,9 @@ func (z *Zenity) copyDetails(ctx context.Context, conn *pb.Connection) string {
 		copyText = copyToClipboard
 	}
 	if err := copyText(ctx, PlainText(conn)); err != nil {
-		return "<i>Copy failed: " + html.EscapeString(err.Error()) + "</i>"
+		return "<i>" + html.EscapeString(fmt.Sprintf(i18n.T.CopyFailed, err)) + "</i>"
 	}
-	return "<i>Copied to clipboard.</i>"
+	return "<i>" + i18n.T.Copied + "</i>"
 }
 
 // copyToClipboard uses wl-copy on Wayland, else xclip. Both fork to keep
@@ -243,6 +229,8 @@ func (z *Zenity) run(ctx context.Context, d dialog) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, z.Path, d.args...)
 	cmd.WaitDelay = time.Second
+	// Without a UTF-8 locale, zenity would reject labels such as "More…".
+	cmd.Env = append(os.Environ(), "CHARSET=UTF-8")
 	out, err := cmd.Output()
 	if ctx.Err() != nil {
 		return "", ErrTimeout
@@ -299,7 +287,7 @@ func defaultCancel(d dialog) dialog {
 // Three short buttons fit in one row, which keeps this about as small as a
 // notification; zenity stacks buttons that do not fit.
 func decisionArgs(conn *pb.Connection, timeout time.Duration) dialog {
-	return newDialog(titleDecision, shortText(conn), decisionWidth, timeout, btnAllowOnce, btnDenyOnce, btnMore)
+	return newDialog(titleDecision, shortText(conn), i18n.T.DecisionWidth, timeout, i18n.T.AllowOnce, i18n.T.DenyOnce, i18n.T.More)
 }
 
 // Enter and closing the window go Back; no "always" answer is a default.
@@ -308,7 +296,7 @@ func moreArgs(conn *pb.Connection, note string, timeout time.Duration) dialog {
 	if note != "" {
 		text += "\n\n" + note
 	}
-	return defaultCancel(newDialog(titleMore, text, max(detailsWidth(conn), moreWidth), timeout, btnCopy, btnBack, btnPause, btnDenyAlways, btnAllowAlways))
+	return defaultCancel(newDialog(titleDecision+" "+i18n.T.TitleDetails, text, max(detailsWidth(conn), i18n.T.DetailsWidth), timeout, i18n.T.Copy, i18n.T.Back, i18n.T.Pause, i18n.T.DenyAlways, i18n.T.AllowAlways))
 }
 
 type scopeOption struct {
@@ -331,29 +319,33 @@ func scopeOptions(conn *pb.Connection, action string) []scopeOption {
 	// Most specific first; this is the order the user sees.
 	var opts []scopeOption
 	if rules.Command(conn) != "" {
-		opts = append(opts, scopeOption{rules.ScopeCommandHost, "This _exact command to " + dest + " only"})
+		opts = append(opts, scopeOption{rules.ScopeCommandHost, fmt.Sprintf(i18n.T.CommandToHost, dest)})
 		// Without arguments (a bare "python3") the command identifies nothing.
 		if !tooBroad || len(conn.ProcessArgs) > 1 {
-			opts = append(opts, scopeOption{rules.ScopeCommand, "This exact _command to any host"})
+			opts = append(opts, scopeOption{rules.ScopeCommand, i18n.T.Command})
 		}
 	}
 	if w, ok := program.FindWrapped(conn.ProcessPath, conn.ProcessArgs); ok {
 		// Better than anything about pasta itself, so it takes that place.
-		name := label(w.Name) + " in pasta"
+		name := fmt.Sprintf(i18n.T.InPasta, label(w.Name))
 		opts = append(opts,
-			scopeOption{rules.ScopeWrappedHost, name + " _to " + dest + " only"},
-			scopeOption{rules.ScopeWrapped, name + " to _any host"})
+			scopeOption{rules.ScopeWrappedHost, fmt.Sprintf(i18n.T.ProgramToHost, name, dest)},
+			scopeOption{rules.ScopeWrapped, fmt.Sprintf(i18n.T.Program, name)})
 	} else {
-		opts = append(opts, scopeOption{rules.ScopeProgramHost, prog + " _to " + dest + " only"})
+		opts = append(opts, scopeOption{rules.ScopeProgramHost, fmt.Sprintf(i18n.T.ProgramToHost, prog, dest)})
 		if !tooBroad {
-			opts = append(opts, scopeOption{rules.ScopeProgram, prog + " to _any host"})
+			opts = append(opts, scopeOption{rules.ScopeProgram, fmt.Sprintf(i18n.T.Program, prog)})
 		}
 	}
-	return append(opts, scopeOption{rules.ScopeHost, "Any _program to " + dest})
+	return append(opts, scopeOption{rules.ScopeHost, fmt.Sprintf(i18n.T.AnyProgramToHost, dest)})
 }
 
 func scopeArgs(conn *pb.Connection, action string, opts []scopeOption, timeout time.Duration) dialog {
-	text := fmt.Sprintf("<b>%s always</b> for which connections?\n\n%s", capitalize(action), Text(conn))
+	text := i18n.T.AllowWhich
+	if action != rules.ActionAllow {
+		text = i18n.T.DenyWhich
+	}
+	text += "\n\n" + Text(conn)
 	// Stacked zenity buttons show the extras reversed, then OK, then Cancel.
 	last := len(opts) - 1
 	extra := make([]string, 0, last)
@@ -361,13 +353,11 @@ func scopeArgs(conn *pb.Connection, action string, opts []scopeOption, timeout t
 		extra = append(extra, opts[i].label)
 	}
 	// Enter must not pick the broadest scope (OK), so it goes Back.
-	return defaultCancel(newDialog(titleScope, text, detailsWidth(conn), timeout, opts[last].label, btnBack, extra...))
+	return defaultCancel(newDialog(titleDecision+" "+i18n.T.TitleRule, text, detailsWidth(conn), timeout, opts[last].label, i18n.T.Back, extra...))
 }
 
 const (
-	// Wide enough for the buttons to share a row; zenity adds about 120.
-	decisionWidth = 360
-	moreWidth     = 680
+	pauseWidth = 460
 	// The decision dialog shows at most two lines of the command.
 	shortCommand = 80
 	// Beyond longCommand runes the other dialogs are widened; beyond maxCommand
@@ -392,7 +382,7 @@ func detailsWidth(conn *pb.Connection) int {
 func Text(conn *pb.Connection) string {
 	command := rules.Command(conn)
 	if head, tail, hidden := cutMiddle(command, maxCommand); hidden > 0 {
-		command = fmt.Sprintf("%s [… %d characters hidden, use Copy details to see them …] %s", head, hidden, tail)
+		command = fmt.Sprintf(i18n.T.Hidden, head, hidden, tail)
 	}
 	return details(conn, command, func(s string) string { return breakable(s, maxUnbroken) })
 }
@@ -405,7 +395,7 @@ func shortText(conn *pb.Connection) string {
 	if dest == "" {
 		dest = conn.DstIp
 	}
-	text := fmt.Sprintf("%s to\n<b>%s</b> port %d/%s", programText(conn, e), e(dest), conn.DstPort, e(conn.Protocol))
+	text := fmt.Sprintf(i18n.T.Summary, programText(conn, e), e(dest), conn.DstPort, e(conn.Protocol))
 	command := rules.Command(conn)
 	if head, tail, hidden := cutMiddle(command, shortCommand); hidden > 0 {
 		command = head + " […] " + tail
@@ -414,7 +404,7 @@ func shortText(conn *pb.Connection) string {
 		text += "\n<small>" + e(command) + "</small>"
 	}
 	if int(conn.UserId) != os.Getuid() {
-		text += "\nUser: " + e(userName(conn))
+		text += "\n" + fmt.Sprintf(i18n.T.SummaryUser, e(userName(conn)))
 	}
 	return text
 }
@@ -422,11 +412,11 @@ func shortText(conn *pb.Connection) string {
 // programText names the program, and what it runs if it is a sandbox helper.
 func programText(conn *pb.Connection, e func(string) string) string {
 	if conn.ProcessPath == "" {
-		return "<b>unknown process</b>"
+		return "<b>" + i18n.T.UnknownProcess + "</b>"
 	}
 	text := "<b>" + e(conn.ProcessPath) + "</b>"
 	if w, ok := program.FindWrapped(conn.ProcessPath, conn.ProcessArgs); ok {
-		text += " running <b>" + e(w.Name) + "</b>"
+		text += fmt.Sprintf(i18n.T.Running, e(w.Name))
 	}
 	return text
 }
@@ -455,7 +445,7 @@ func details(conn *pb.Connection, command string, format func(string) string) st
 	if conn.DstHost != "" {
 		dest = fmt.Sprintf("<b>%s</b> (%s)", e(conn.DstHost), e(conn.DstIp))
 	}
-	return fmt.Sprintf("%s wants to connect to\n%s port %d/%s\n\nCommand: %s\nUser: %s   PID: %d",
+	return fmt.Sprintf(i18n.T.Details,
 		programText(conn, e), dest, conn.DstPort, e(conn.Protocol),
 		e(command),
 		e(userName(conn)), conn.ProcessId)
@@ -503,11 +493,4 @@ func breakable(s string, max int) string {
 		b.WriteRune(r)
 	}
 	return b.String()
-}
-
-func capitalize(s string) string {
-	if s == "" {
-		return s
-	}
-	return strings.ToUpper(s[:1]) + s[1:]
 }

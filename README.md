@@ -69,12 +69,13 @@ Rule scopes offered after "always", most specific first:
 ### Keyboard
 
 Every button has an Alt shortcut; hold Alt to see the underlined letters.
+Japanese buttons show them in parentheses, as in 許可(A).
 
 | Dialog | Shortcuts |
 |---|---|
 | First | Alt+A allow once, Alt+D deny once, Alt+M more |
 | Second | Alt+A allow always, Alt+D deny always, Alt+C copy details, Alt+P pause, Alt+B back |
-| Pause | Alt+5 or Alt+3 for 5 or 30 minutes, Alt+H one hour, Alt+B back |
+| Pause | Alt+5 for 5 minutes, Alt+1 for 1 hour, Alt+4 for 4 hours, Alt+B back |
 | Scope | Alt+E exact command to this host, Alt+C exact command to any host, Alt+T program (or program in pasta) to this host, Alt+A the same to any host, Alt+P any program to this host, Alt+B back |
 
 In the first dialog, Enter and Space pick *Allow once* and Esc picks *Deny
@@ -83,8 +84,8 @@ window manager shortcut first (on niri, `focus-floating`).
 
 ### Pausing
 
-*Pause…* works as if OpenSnitch was not running for 5 minutes, 30 minutes or an
-hour: nothing is asked, and everything is let through, including what your
+*Pause…* works as if OpenSnitch was not running for 5 minutes, 1 hour or 4
+hours: nothing is asked, and everything is let through, including what your
 `deny` rules block. The daemon ends the pause itself, even if opensnitch-zenity
 has stopped by then.
 
@@ -210,6 +211,12 @@ zenity_path = "zenity"
 locked_check_command = ""          # e.g. "pgrep -x hyprlock"
 ```
 
+The dialogs and the pause notification are in English or Japanese, following
+`LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG`. The keyboard shortcuts are the
+same in both. For English on a Japanese system, set `LC_MESSAGES=en_US.UTF-8`
+(for the service, with `systemctl --user edit opensnitch-zenity` and
+`Environment=`).
+
 Flags override the file: `--config`, `--socket`, `--timeout`,
 `--default-action`, `--log-level`.
 
@@ -231,15 +238,14 @@ Logs go to stderr: `journalctl --user -u opensnitch-zenity -f`.
   `/tmp/osui.sock` first if no UI is running; use a path under
   `/run/user/$UID` in both configs if that matters on your machine.
 - **Window rules.** zenity dialogs are normal windows. On Hyprland they float
-  and center by default; otherwise match the window titles `OpenSnitch`
-  (first dialog), `OpenSnitch details`, `OpenSnitch rule` and
-  `OpenSnitch pause`. On niri, this puts
-  them in a corner like a notification, and the first one does not take keyboard
-  focus from what you are typing in:
+  and center by default; otherwise match the window title: `OpenSnitch` for the
+  first dialog, `OpenSnitch` and one more word, which depends on the language,
+  for the others. On niri, this puts them in a corner like a notification, and
+  the first one does not take keyboard focus from what you are typing in:
 
   ```kdl
   window-rule {
-      match title="^OpenSnitch( details| rule| pause)?$"
+      match title=r#"^OpenSnitch( \S+)?$"#
       open-floating true
       default-floating-position x=16 y=16 relative-to="top-right"
   }
@@ -283,6 +289,8 @@ comes first has `"precedence": true`. For example, a `deny` rule on
 `user.id` blocks everything that user does, except programs whose `allow`
 rules have precedence.
 
+### Temporary rules
+
 Rules that are not "always" exist only in the daemon's memory, with no file.
 The stock UI creates them by default ("until restart"). opensnitch-zenity lists
 them in its log whenever the daemon connects:
@@ -301,6 +309,9 @@ make test     # unit tests + integration tests over a real unix socket
 make vet      # gofmt + go vet
 make proto    # regenerate proto/*.pb.go after updating proto/ui.proto
 ```
+
+Texts are in `internal/i18n`. To add a language, copy the English block; the
+tests check that nothing is missing and that the shortcuts stay the same.
 
 `proto/ui.proto` is vendored unchanged (apart from `go_package`) from
 OpenSnitch v1.7.2. Rule replies mirror what the stock UI sends

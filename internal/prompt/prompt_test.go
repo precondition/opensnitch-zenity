@@ -11,9 +11,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vmartinv/opensnitch-zenity/internal/i18n"
 	"github.com/vmartinv/opensnitch-zenity/internal/rules"
 	pb "github.com/vmartinv/opensnitch-zenity/proto"
 )
+
+func TestMain(m *testing.M) {
+	i18n.T = i18n.English // whatever the locale
+	os.Exit(m.Run())
+}
+
+// inEveryLanguage runs f once per language.
+func inEveryLanguage(t *testing.T, f func(t *testing.T)) {
+	defer func() { i18n.T = i18n.English }()
+	for name, m := range map[string]*i18n.Messages{"en": i18n.English, "ja": i18n.Japanese} {
+		i18n.T = m
+		t.Run(name, f)
+	}
+}
 
 func conn() *pb.Connection {
 	return &pb.Connection{
@@ -141,10 +156,10 @@ func TestDecisionDialogClosingDenies(t *testing.T) {
 
 func TestMoreDialogEnterIsBack(t *testing.T) {
 	d := moreArgs(conn(), "", 30*time.Second)
-	if !slices.Contains(d.args, "--default-cancel") || d.cancel != btnBack {
-		t.Errorf("default is not %q: %v", btnBack, d.args)
+	if !slices.Contains(d.args, "--default-cancel") || d.cancel != i18n.T.Back {
+		t.Errorf("default is not %q: %v", i18n.T.Back, d.args)
 	}
-	for _, b := range []string{btnAllowAlways, btnDenyAlways} {
+	for _, b := range []string{i18n.T.AllowAlways, i18n.T.DenyAlways} {
 		if !slices.Contains(d.args, "--extra-button="+b) {
 			t.Errorf("args lack button %q", b)
 		}
@@ -237,7 +252,9 @@ func shortcuts(d dialog) (keys []string) {
 	return keys
 }
 
-func TestEveryButtonHasItsOwnShortcut(t *testing.T) {
+func TestEveryButtonHasItsOwnShortcut(t *testing.T) { inEveryLanguage(t, testShortcuts) }
+
+func testShortcuts(t *testing.T) {
 	c := conn()
 	c.ProcessPath, c.DstHost = "/usr/bin/my_prog", "_dns.a_b.example"
 	for _, d := range []dialog{decisionArgs(c, time.Second), pauseArgs(time.Second), moreArgs(c, "", time.Second), scopeArgs(c, "allow", scopeOptions(c, "allow"), time.Second)} {
@@ -249,7 +266,8 @@ func TestEveryButtonHasItsOwnShortcut(t *testing.T) {
 			seen[k] = true
 		}
 	}
-	if l := labelFor(scopeOptions(c, "allow"), rules.ScopeProgramHost); l != "my__prog _to __dns.a__b.example only" {
+	l := labelFor(scopeOptions(c, "allow"), rules.ScopeProgramHost)
+	if !strings.Contains(l, "my__prog ") || !strings.Contains(l, " __dns.a__b.example ") {
 		t.Errorf("label %q does not show underscores", l)
 	}
 }
@@ -292,7 +310,9 @@ func labelFor(opts []scopeOption, s rules.Scope) string {
 	return ""
 }
 
-func TestPrompt(t *testing.T) {
+func TestPrompt(t *testing.T) { inEveryLanguage(t, testPrompt) }
+
+func testPrompt(t *testing.T) {
 	opts := scopeOptions(conn(), "allow")
 	tests := []struct {
 		name    string
@@ -302,18 +322,18 @@ func TestPrompt(t *testing.T) {
 	}{
 		{"allow once", []string{pressOK}, Choice{"allow", "once", rules.ScopeProgram}, 1},
 		{"deny once", []string{pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 1},
-		{"allow always, any host", []string{press(btnMore), press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgram))}, Choice{"allow", "always", rules.ScopeProgram}, 3},
-		{"allow always, this host", []string{press(btnMore), press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgramHost))}, Choice{"allow", "always", rules.ScopeProgramHost}, 3},
-		{"allow always, this command", []string{press(btnMore), press(btnAllowAlways), press(labelFor(opts, rules.ScopeCommand))}, Choice{"allow", "always", rules.ScopeCommand}, 3},
-		{"allow always, this command and host", []string{press(btnMore), press(btnAllowAlways), press(labelFor(opts, rules.ScopeCommandHost))}, Choice{"allow", "always", rules.ScopeCommandHost}, 3},
-		{"deny always, any program (OK button)", []string{press(btnMore), press(btnDenyAlways), pressOK}, Choice{"deny", "always", rules.ScopeHost}, 3},
-		{"always, back, deny once", []string{press(btnMore), press(btnDenyAlways), pressCancel, pressCancel, pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 5},
-		{"always, back, always again", []string{press(btnMore), press(btnDenyAlways), pressCancel, press(btnAllowAlways), press(labelFor(opts, rules.ScopeProgramHost))},
+		{"allow always, any host", []string{press(i18n.T.More), press(i18n.T.AllowAlways), press(labelFor(opts, rules.ScopeProgram))}, Choice{"allow", "always", rules.ScopeProgram}, 3},
+		{"allow always, this host", []string{press(i18n.T.More), press(i18n.T.AllowAlways), press(labelFor(opts, rules.ScopeProgramHost))}, Choice{"allow", "always", rules.ScopeProgramHost}, 3},
+		{"allow always, this command", []string{press(i18n.T.More), press(i18n.T.AllowAlways), press(labelFor(opts, rules.ScopeCommand))}, Choice{"allow", "always", rules.ScopeCommand}, 3},
+		{"allow always, this command and host", []string{press(i18n.T.More), press(i18n.T.AllowAlways), press(labelFor(opts, rules.ScopeCommandHost))}, Choice{"allow", "always", rules.ScopeCommandHost}, 3},
+		{"deny always, any program (OK button)", []string{press(i18n.T.More), press(i18n.T.DenyAlways), pressOK}, Choice{"deny", "always", rules.ScopeHost}, 3},
+		{"always, back, deny once", []string{press(i18n.T.More), press(i18n.T.DenyAlways), pressCancel, pressCancel, pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 5},
+		{"always, back, always again", []string{press(i18n.T.More), press(i18n.T.DenyAlways), pressCancel, press(i18n.T.AllowAlways), press(labelFor(opts, rules.ScopeProgramHost))},
 			Choice{"allow", "always", rules.ScopeProgramHost}, 5},
-		{"pause", []string{press(btnMore), press(btnPause), press("1 _hour")}, Choice{"allow", "1h", rules.ScopeEverything}, 3},
-		{"pause 5 minutes (OK button)", []string{press(btnMore), press(btnPause), pressOK}, Choice{"allow", "5m", rules.ScopeEverything}, 3},
-		{"pause, back, back, deny once", []string{press(btnMore), press(btnPause), pressCancel, pressCancel, pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 5},
-		{"always then scope timeout", []string{press(btnMore), press(btnAllowAlways), timeout}, Choice{"allow", "once", rules.ScopeProgram}, 3},
+		{"pause", []string{press(i18n.T.More), press(i18n.T.Pause), press(i18n.T.Pause4Hours)}, Choice{"allow", "4h", rules.ScopeEverything}, 3},
+		{"pause 5 minutes (OK button)", []string{press(i18n.T.More), press(i18n.T.Pause), pressOK}, Choice{"allow", "5m", rules.ScopeEverything}, 3},
+		{"pause, back, back, deny once", []string{press(i18n.T.More), press(i18n.T.Pause), pressCancel, pressCancel, pressCancel}, Choice{"deny", "once", rules.ScopeProgram}, 5},
+		{"always then scope timeout", []string{press(i18n.T.More), press(i18n.T.AllowAlways), timeout}, Choice{"allow", "once", rules.ScopeProgram}, 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -341,7 +361,7 @@ func TestPromptCopyDetails(t *testing.T) {
 		{"fails", errors.New("wl-copy: not found"), "Copy failed: wl-copy: not found"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			path, calls := fakeZenity(t, press(btnMore), press(btnCopy), pressCancel, pressOK)
+			path, calls := fakeZenity(t, press(i18n.T.More), press(i18n.T.Copy), pressCancel, pressOK)
 			var copied string
 			z := &Zenity{Path: path, Timeout: time.Second, Copy: func(_ context.Context, text string) error {
 				copied = text
@@ -366,7 +386,7 @@ func TestPromptCopyDetails(t *testing.T) {
 func TestPromptWithoutProcessSkipsScope(t *testing.T) {
 	c := conn()
 	c.ProcessPath = ""
-	path, _ := fakeZenity(t, press(btnMore), press(btnAllowAlways))
+	path, _ := fakeZenity(t, press(i18n.T.More), press(i18n.T.AllowAlways))
 	got, err := (&Zenity{Path: path, Timeout: time.Second}).Prompt(context.Background(), c)
 	want := Choice{"allow", "always", rules.ScopeHost}
 	if err != nil || got != want {
@@ -383,9 +403,9 @@ func TestPromptErrors(t *testing.T) {
 	}{
 		{"zenity timeout", []string{"echo junk; exit 5"}, time.Second, true},
 		{"hung zenity", []string{"sleep 10"}, 0, true},
-		{"zenity timeout after More", []string{press(btnMore), timeout}, time.Second, true},
+		{"zenity timeout after More", []string{press(i18n.T.More), timeout}, time.Second, true},
 		{"unknown button", []string{press("Something else")}, time.Second, false},
-		{"unknown scope", []string{press(btnMore), press(btnAllowAlways), press("nope")}, time.Second, false},
+		{"unknown scope", []string{press(i18n.T.More), press(i18n.T.AllowAlways), press("nope")}, time.Second, false},
 		{"zenity crash", []string{"exit 255"}, time.Second, false},
 	}
 	for _, tt := range tests {
@@ -404,7 +424,7 @@ func TestPromptErrors(t *testing.T) {
 
 func TestScopeDialogEnterIsBack(t *testing.T) {
 	d := scopeArgs(conn(), "allow", scopeOptions(conn(), "allow"), 30*time.Second)
-	if !slices.Contains(d.args, "--default-cancel") || d.cancel != btnBack {
-		t.Errorf("scope dialog default is not %q: %v", btnBack, d.args)
+	if !slices.Contains(d.args, "--default-cancel") || d.cancel != i18n.T.Back {
+		t.Errorf("scope dialog default is not %q: %v", i18n.T.Back, d.args)
 	}
 }

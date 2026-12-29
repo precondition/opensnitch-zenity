@@ -3,11 +3,13 @@ package notify
 
 import (
 	"bufio"
+	"fmt"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/vmartinv/opensnitch-zenity/internal/i18n"
 	"github.com/vmartinv/opensnitch-zenity/internal/log"
 )
 
@@ -29,8 +31,8 @@ func Show(summary, body string) {
 // Paused shows a notification that stays until the pause is over, so that it
 // is not forgotten, with a button that calls resume. Call ended when it is.
 func Paused(until time.Time, resume func()) (ended func()) {
-	cmd := send("--urgency=critical", "--print-id", "--action=resume=Resume now",
-		"OpenSnitch is paused", "Everything is let through until "+until.Format("15:04")+".")
+	cmd := send("--urgency=critical", "--print-id", "--action=resume="+i18n.T.ResumeNow,
+		i18n.T.PausedSummary, fmt.Sprintf(i18n.T.PausedBody, until.Format("15:04")))
 	out, err := cmd.StdoutPipe()
 	if err == nil {
 		err = cmd.Start()
@@ -59,7 +61,7 @@ func Paused(until time.Time, resume func()) (ended func()) {
 	return func() {
 		mu.Lock()
 		defer mu.Unlock()
-		args := []string{"OpenSnitch is active again", "Connections without a rule are asked about."}
+		args := []string{i18n.T.ResumedSummary, i18n.T.ResumedBody}
 		if id != "" {
 			args = append([]string{"--replace-id=" + id}, args...)
 		}

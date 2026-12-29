@@ -6,9 +6,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/vmartinv/opensnitch-zenity/internal/i18n"
 )
 
 func TestPaused(t *testing.T) {
+	i18n.T = i18n.English
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
 	script := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\ncase \"$*\" in *--action*) echo 42; sleep 0.1; echo resume;; esac\n"
