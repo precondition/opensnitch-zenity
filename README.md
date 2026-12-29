@@ -283,6 +283,17 @@ comes first has `"precedence": true`. For example, a `deny` rule on
 `user.id` blocks everything that user does, except programs whose `allow`
 rules have precedence.
 
+Rules that are not "always" exist only in the daemon's memory, with no file.
+The stock UI creates them by default ("until restart"). opensnitch-zenity lists
+them in its log whenever the daemon connects:
+
+```sh
+systemctl --user restart opensnitch-zenity
+journalctl --user -u opensnitch-zenity -n 20 | grep 'Temporary rule'
+```
+
+To remove them all, restart the daemon: `sudo systemctl restart opensnitchd`.
+
 ## Development
 
 ```sh

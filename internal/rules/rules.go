@@ -136,6 +136,22 @@ func Build(action, duration string, scope Scope, conn *pb.Connection, now time.T
 	}, nil
 }
 
+// Describe summarizes a rule on one line, for the log.
+func Describe(r *pb.Rule) string {
+	ops := r.GetOperator().GetList()
+	if len(ops) == 0 {
+		ops = []*pb.Operator{r.GetOperator()}
+	}
+	conds := make([]string, len(ops))
+	for i, o := range ops {
+		conds[i] = strings.TrimSpace(o.GetOperand() + " " + o.GetData())
+		if o.GetOperand() == "true" {
+			conds[i] = "everything"
+		}
+	}
+	return fmt.Sprintf("%s %s: %q (%s)", r.Action, r.Duration, strings.Join(conds, " + "), r.Name)
+}
+
 // PauseName starts the names of Pause rules. The daemon checks rules in name
 // order, so it comes before every other rule.
 const PauseName = "000-opensnitch-zenity-pause"

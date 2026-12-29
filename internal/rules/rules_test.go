@@ -199,6 +199,25 @@ func TestSlug(t *testing.T) {
 	}
 }
 
+func TestDescribe(t *testing.T) {
+	list, err := Build("deny", "until restart", ScopeProgramHost, curl(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		rule *pb.Rule
+		want string
+	}{
+		{list, `deny until restart: "process.path /usr/bin/curl + dest.host example.com" (` + list.Name + `)`},
+		{Pause(time.Hour, now), `allow 1h0m0s: "everything" (` + PauseName + `)`},
+		{&pb.Rule{Action: "allow", Duration: "5m", Name: "x"}, `allow 5m: "" (x)`},
+	} {
+		if got := Describe(tt.rule); got != tt.want {
+			t.Errorf("got %s, want %s", got, tt.want)
+		}
+	}
+}
+
 func TestPause(t *testing.T) {
 	r := Pause(5*time.Minute, now)
 	if r.Action != "allow" || !r.Precedence || !r.Enabled || r.Operator.Operand != "true" || r.Name != Slug(r.Name) {

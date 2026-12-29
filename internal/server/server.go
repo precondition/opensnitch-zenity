@@ -87,6 +87,12 @@ func (s *Server) Ping(_ context.Context, req *pb.PingRequest) (*pb.PingReply, er
 
 func (s *Server) Subscribe(_ context.Context, cfg *pb.ClientConfig) (*pb.ClientConfig, error) {
 	log.Info("Daemon %s %s subscribed", cfg.Name, cfg.Version)
+	// These have no file in the rules directory, so this is where to see them.
+	for _, r := range cfg.Rules {
+		if r.Duration != rules.DurationAlways && r.Enabled {
+			log.Info("Temporary rule in the daemon: %s", rules.Describe(r))
+		}
+	}
 	reply := proto.Clone(cfg).(*pb.ClientConfig)
 	action := s.defaultAction
 	s.mu.Lock()
